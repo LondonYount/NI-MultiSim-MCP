@@ -1,0 +1,29 @@
+# MultiSim MCP, developed by London Yount. https://github.com/LondonYount/NI-MultiSim-MCP
+# Copyright 2026 London Yount. SPDX-License-Identifier: Apache-2.0
+
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "multisim-tool"
+dynamic = ["version"]
+description = "MultiSim MCP: build, simulate, tune and understand NI Multisim circuits"
+requires-python = ">=3.11"
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
+authors = [{ name = "London Yount" }]
+dependencies = ["mcp>=2,<3", "openpyxl>=3.1,<4", "pywin32>=311; sys_platform == 'win32'"]
+
+[project.urls]
+Repository = "https://github.com/LondonYount/NI-MultiSim-MCP"
+
+[project.scripts]
+multisim-tool = "multisim_tool.tools.server:main"
+
+[tool.setuptools.dynamic]
+version = { attr = "multisim_tool.__version__" }
+
+[tool.setuptools.packages.find]
+where = ["src"]

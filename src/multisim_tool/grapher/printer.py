@@ -1,0 +1,196 @@
+# MultiSim MCP, developed by London Yount
+# https://github.com/LondonYount/NI-MultiSim-MCP
+# Copyright 2026 London Yount. SPDX-License-Identifier: Apache-2.0
+
+"""Simulate, plot, set the cursors and print, all inside Multisim."""
+
+from __future__ import annotations
+
+import threading
+import time
+from pathlib import Path
+
+import win32con
+import win32gui
+import win32print
+
+from ..connection import workspace
+from .page import Page
+from .window import (
+    PAUSE, START_SECONDS, GrapherError, Window, child, click, control, press, text_of, tick, write)
+
+PDF_DRIVER = "microsoft print to pdf"
+PRINT_SECONDS, SIMULATION_SECONDS = 30.0, 60.0
+SMALLEST_PDF = 1000  # Bytes.
+
+# Places on the Grapher's menu bar (x) and in its menus (y), and control numbers of its windows. Read from Multisim 14.3.
+FILE, GRAPH, CURSOR = 19, 128, 217
+PRINT, PROPERTIES, SELECT_CURSOR, SECOND_CURSOR, SET_X = 154, 362, 36, 35, 65
+CURSORS_BUTTON, COLOURS_BUTTON = 206, 230
+COMMAND_LINE = 10005
+TITLE, MARKS_ON, TRACE_LABEL, TRACE_ARROWS, AXIS_LABEL = 10085, 10095, 10006, 10263, 10055
+PRINTER_LIST, PRINTER_KIND, FILE_NAME = 1139, 1098, 1001
+OK = 1
+TAB_CONTROL = "SysTabControl32"
+
+
+def print_page(page: Page, file: Path) -> Path:
+    """Takes about 15 seconds. The page looks as if printed by hand from the Grapher."""
+    printer = _pdf_printer()
+    file.parent.mkdir(parents=True, exist_ok=True)
+    problems: list[BaseException] = []
+
+    def work() -> None:  # A thread of its own, because a thread can only change desktop before it has windows.
+        try:
+            window = Window()
+            try:
+                _print(window, page, file, printer)
+            finally:
+                window.close()
+        except BaseException as error:  # noqa: BLE001 - raised again below, in the caller's thread.
+            problems.append(error)
+
+    thread = threading.Thread(target=work, name="grapher")
+    thread.start()
+    thread.join()
+    if problems:
+        raise problems[0]
+    return file
+
+
+def _pdf_printer() -> str:
+    flags = win32print.PRINTER_ENUM_LOCAL | win32print.PRINTER_ENUM_CONNECTIONS
+    for found in win32print.EnumPrinters(flags, None, 2):
+        if found["pDriverName"].lower() == PDF_DRIVER:
+            return found["pPrinterName"]
+    raise GrapherError("The printer 'Microsoft Print to PDF' is missing. Switch it on under Windows features.")
+
+
+def _print(window: Window, page: Page, file: Path, printer: str) -> None:
+    window.wait("its main window", lambda h: win32gui.GetClassName(h).startswith("Multisim") and " - Multisim" in win32gui.GetWindowText(h), START_SECONDS)
+    window.settled()
+    with workspace() as folder:
+        _simulate(window, page, Path(folder))
+        grapher = window.titled("Grapher View", SIMULATION_SECONDS)
+        tools = child(grapher, lambda c: win32gui.GetClassName(c) == "ToolbarWindow32", "toolbar")
+        menus = child(grapher, lambda c: win32gui.GetWindowText(c) == "Menu Bar", "menu bar")
+        time.sleep(5 * PAUSE)
+        click(tools, COLOURS_BUTTON, 12)  # White paper instead of a black screen.
+        time.sleep(3 * PAUSE)
+        _describe(window, menus, page)
+        if page.cursors:
+            _set_cursors(window, tools, menus, page.cursors)
+        _to_file(window, menus, file, printer)
+
+
+def _simulate(window: Window, page: Page, folder: Path) -> None:
+    netlist = folder / "page.cir"
+    netlist.write_text(page.netlist, "utf-8")
+    plot = "plot " + " ".join(curve.formula for curve in page.curves)
+    lines = window.titled("XSPICE Command Line", visible=False)
+    field = child(lines, lambda c: win32gui.GetDlgCtrlID(c) == COMMAND_LINE, "command line")
+    for command in (f'source "{netlist.as_posix()}"', *page.commands, plot):
+        win32gui.SendMessage(field, win32con.WM_SETTEXT, 0, command)
+        for message, bits in ((win32con.WM_KEYDOWN, 0x1C0001), (win32con.WM_KEYUP, -0x3FE3FFFF)):
+            win32gui.PostMessage(field, message, win32con.VK_RETURN, bits)
+        limit = time.monotonic() + SIMULATION_SECONDS
+        while text_of(field) == command:  # Multisim empties the field when the command is done.
+            if time.monotonic() > limit:
+                raise GrapherError(f"The simulator did not finish '{command[:60]}'.")
+            time.sleep(PAUSE)
+
+
+def _describe(window: Window, menus: int, page: Page) -> None:
+    """Title, curve names and axes, in the Grapher's own window for that."""
+    window.menu(menus, GRAPH, [PROPERTIES])
+    sheet = window.titled("Graph Properties")
+    write(control(sheet, TITLE), page.title)
+    tick(control(sheet, MARKS_ON), False)
+    _next_tab(sheet)
+    for number, curve in enumerate(page.curves):
+        if number:
+            arrows = control(sheet, TRACE_ARROWS)
+            click(arrows, 5, 3)
+            time.sleep(3 * PAUSE)
+        write(control(sheet, TRACE_LABEL), curve.label)
+    _next_tab(sheet)
+    write(control(sheet, AXIS_LABEL), page.left)
+    if page.bottom:
+        _next_tab(sheet)
+        write(control(sheet, AXIS_LABEL), page.bottom)
+    press(win32gui.GetDlgItem(sheet, OK))
+    _gone(sheet)
+
+
+def _next_tab(sheet: int) -> None:
+    tabs = child(sheet, lambda c: win32gui.GetClassName(c) == TAB_CONTROL, "tabs")
+    win32gui.SendMessage(tabs, win32con.WM_KEYDOWN, win32con.VK_RIGHT, 0)
+    win32gui.SendMessage(tabs, win32con.WM_KEYUP, win32con.VK_RIGHT, 0)
+    time.sleep(3 * PAUSE)
+
+
+def _set_cursors(window: Window, tools: int, menus: int, places: tuple[float, ...]) -> None:
+    click(tools, CURSORS_BUTTON, 12)
+    window.titled("Cursor")
+    time.sleep(3 * PAUSE)
+    # One wish: both cursors there, so that the second one does not stay at the edge.
+    for number, place in enumerate((*places, *places)[:2], 1):
+        if number == 2:
+            window.menu(menus, CURSOR, [SELECT_CURSOR, SECOND_CURSOR])
+            time.sleep(3 * PAUSE)
+        window.menu(menus, CURSOR, [SET_X])
+        asked = window.titled(f"Set X value on Crosshair_{number}")
+        write(child(asked, lambda c: win32gui.GetClassName(c) == "Edit" and win32gui.IsWindowVisible(c), "field"), f"{place:.7g}".replace("+", ""))  # The field takes no plus sign.
+        press(win32gui.GetDlgItem(asked, OK))
+        _gone(asked)
+
+
+def _to_file(window: Window, menus: int, file: Path, printer: str) -> None:
+    window.menu(menus, FILE, [PRINT])
+    asked = window.titled("Print")
+    _choose_printer(asked, printer)
+    press(win32gui.GetDlgItem(asked, OK))
+    name = window.titled("Save Print Output As", PRINT_SECONDS)
+    time.sleep(10 * PAUSE)
+    # A new name in the same folder first: Windows would ask before it replaces a file.
+    fresh = file.with_name(f"{file.stem}.{time.time_ns()}.pdf")
+    try:
+        write(child(name, lambda c: win32gui.GetDlgCtrlID(c) == FILE_NAME and win32gui.GetClassName(c) == "Edit", "file name"), str(fresh))
+        press(win32gui.GetDlgItem(name, OK))
+        _wait_for(fresh)
+        fresh.replace(file)
+    finally:
+        fresh.unlink(missing_ok=True)
+
+
+def _choose_printer(asked: int, printer: str) -> None:
+    """Nothing may ever come out of a real printer, so look twice."""
+    names = win32gui.GetDlgItem(asked, PRINTER_LIST)
+    place = win32gui.SendMessage(names, win32con.CB_FINDSTRINGEXACT, -1, printer)
+    if place < 0:
+        raise GrapherError(f"Multisim's print window does not list '{printer}'.")
+    win32gui.SendMessage(names, win32con.CB_SETCURSEL, place, 0)
+    win32gui.SendMessage(asked, win32con.WM_COMMAND, win32con.CBN_SELCHANGE << 16 | PRINTER_LIST, names)
+    time.sleep(3 * PAUSE)
+    kind = text_of(win32gui.GetDlgItem(asked, PRINTER_KIND))
+    if kind.lower() != PDF_DRIVER:
+        raise GrapherError(f"The print window chose '{kind}' instead of the PDF printer. Nothing was printed.")
+
+
+def _wait_for(file: Path) -> None:
+    limit, last = time.monotonic() + PRINT_SECONDS, -1
+    while time.monotonic() < limit:
+        size = file.stat().st_size if file.exists() else 0
+        if size > SMALLEST_PDF and size == last and file.read_bytes().rstrip().endswith(b"%%EOF"):
+            return
+        last = size
+        time.sleep(3 * PAUSE)
+    raise GrapherError("Multisim did not finish the PDF file.")
+
+
+def _gone(handle: int) -> None:
+    limit = time.monotonic() + 5
+    while win32gui.IsWindow(handle) and time.monotonic() < limit:
+        time.sleep(PAUSE)
+    if win32gui.IsWindow(handle):
+        raise GrapherError(f"'{win32gui.GetWindowText(handle)}' did not close.")

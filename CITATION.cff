@@ -1,0 +1,20 @@
+# MultiSim MCP, developed by London Yount. https://github.com/LondonYount/NI-MultiSim-MCP
+cff-version: 1.2.0
+message: "If you use MultiSim MCP in your work, please cite it as below."
+title: "MultiSim MCP"
+abstract: >-
+  Build, simulate, tune and understand NI Multisim circuits from plain-language
+  requests, pictures, parts lists and netlists.
+type: software
+authors:
+  - family-names: Yount
+    given-names: London
+version: 1.0.0
+license: Apache-2.0
+repository-code: "https://github.com/LondonYount/NI-MultiSim-MCP"
+keywords:
+  - multisim
+  - circuit simulation
+  - schematic layout
+  - electronics education
+  - model context protocol
