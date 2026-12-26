@@ -11,7 +11,7 @@ from collections.abc import Sequence
 
 from ..simulate.export import report_rows
 from .arrange import Placed
-from .block import overlaps
+from .block import clashes, overlaps
 from .request import GROUND, Wanted, is_open
 from .route import Routes
 from .shape import Box, Point
@@ -69,6 +69,8 @@ def untidy(parts: Sequence[Wanted], placed: Sequence[Placed], routes: Routes, pa
                     problems.append(f"{first.name} and {second.name} touch.")
         if texts[a] and any(overlaps(texts[a], box) for box in outlines[a][1:]):
             problems.append(f"The text of {first.name} touches its own ground or supply symbol.")
+        if clashes(placed[a].block.tags):
+            problems.append(f"The ground and supply symbols of {first.name} touch each other.")
     for net, paths in routes.paths.items():
         for line in (_line(*ends) for path in paths for ends in zip(path, path[1:])):
             for name, text in zip((part.name for part in parts), texts):

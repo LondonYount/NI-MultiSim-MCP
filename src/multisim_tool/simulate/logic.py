@@ -71,6 +71,9 @@ def with_logic_blocks(lines: Sequence[str]) -> list[str]:
             if f" {_CLOCK_BLOCK}" in low:
                 done.append(re.sub(rf"\s{_CLOCK_BLOCK}\S+", f" {CLOCK}", text, flags=re.I))
                 blocks[CLOCK] = _CLOCK_TEXT
+        elif text[0] in "xX" and text.split()[-1].lower().startswith(_PROBE):  # Beside a gate input it has a converter of its own.
+            name, *pins, kind = text.split()
+            done.append(" ".join([name, *(outside.get(pin.lower(), pin) for pin in pins), kind]))
         elif low.startswith(f".subckt {_PROBE}"):  # Inside it is digital, and it only looks.
             done.append(f".subckt {text.split()[1]} 1\nr1 1 0 1e12\n.ends")
         elif not _is_helper(text, {device.model.lower() for device in devices.values()}):

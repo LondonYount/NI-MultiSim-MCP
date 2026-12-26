@@ -6,6 +6,7 @@
 
 from .circuit import Circuit, Model, NetlistError, Part, Subcircuit, check_commands, read_netlist
 from .numbers import read_number, write_number
+from .parameters import calculate, parameters
 from .repair import is_igbt, with_least_resistance
 
-__all__ = ["Circuit", "Model", "NetlistError", "Part", "Subcircuit", "check_commands", "is_igbt", "read_netlist", "read_number", "with_least_resistance", "write_number"]
+__all__ = ["Circuit", "Model", "NetlistError", "Part", "Subcircuit", "calculate", "check_commands", "is_igbt", "parameters", "read_netlist", "read_number", "with_least_resistance", "write_number"]

@@ -8,14 +8,15 @@ from __future__ import annotations
 
 import uuid
 import xml.etree.ElementTree as ET
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
+from math import ceil
 from typing import NamedTuple
 
 from ..parts.template import Sheet
 from .arrange import Placed
 from .request import GROUND, RequestError, Wanted
-from .shape import GRID, Box, Point
+from .shape import GRID, Box, Point, text_width
 from .wires import FLAGS, HERE, WIRE_COLOR, Group, Pin, connect_groups, font, make_item, refer
 
 ROOM = 9 * GRID  # Between the circuit and the bus, for the wires.
@@ -33,19 +34,26 @@ class Tap:
     pins: tuple[Pin, ...]  # Pins close together share a tap.
     leads: tuple[tuple[Point, Point], ...]  # Where each pin is, and how its wire leaves.
     spot: Point  # Where the wire meets the tap. The other end lies on the bus.
+    from_below: bool = False  # The pins stand under the bus.
+
+    @property
+    def way(self) -> int:
+        """Which way the wire leaves the bus: up is negative."""
+        return 1 if self.from_below else -1
 
     @property
     def end(self) -> Point:
-        return self.spot[0] + GRID, self.spot[1] + GRID
+        return self.spot[0] + GRID, self.spot[1] - self.way * GRID
 
     @property
-    def above(self) -> Point:
-        return self.spot[0], self.spot[1] - NAME_ROOM
+    def start(self) -> Point:
+        """The far end of the straight piece with the net name."""
+        return self.spot[0], self.spot[1] + self.way * NAME_ROOM
 
     @property
     def text(self) -> Box:
         x, y = self.spot
-        return (x + 3, y - NAME_ROOM, x + 13, y)
+        return (x + 3, min(y, self.start[1]), x + 13, max(y, self.start[1]))
 
 
 @dataclass(frozen=True)
@@ -80,22 +88,39 @@ def check_buses(buses: Mapping[str, Sequence[str]], parts: Sequence[Wanted], rai
             seen.add(net)
 
 
-def lay_out(buses: Mapping[str, Sequence[str]], parts: Sequence[Wanted], placed: Sequence[Placed], bottom: float) -> list[BusLine]:
-    """One bus under the other, each tap as near as possible to its pin."""
+def lay_out(buses: Mapping[str, Sequence[str]], parts: Sequence[Wanted], placed: Sequence[Placed], bottom: float,
+            below: Collection[int] = ()) -> list[BusLine]:
+    """One bus under the other, each tap as near as possible to its pin. The parts in `below` stand under the bus."""
     found = []
     y = bottom
     for name, nets in buses.items():
-        y = GRID * round((y + ROOM) / GRID)
-        ends = [_End(net, (part.name, pin), (x + where.x, y0 + where.y), way) for part, where in zip(parts, placed)
-                for net, pin, (x, y0), way in where.block.pins if net in nets]
-        places = sorted((group for net in nets for group in _neighbours([end for end in ends if end.net == net])), key=_middle)
-        taps, last = [], float("-inf")
-        for group in places:
-            below = GRID * round(_middle(group) / GRID)
-            last = below if below >= last + CLOSEST else last + APART
-            taps.append(Tap(group[0].net, tuple(end.pin for end in group), tuple((end.spot, end.way) for end in group), (last, y - GRID)))
-        found.append(BusLine(name, tuple(nets), tuple(taps), taps[0].spot[0] - GRID, taps[-1].end[0] + 2 * GRID, y))
+        y = height_under(y)
+        taps: list[Tap] = []
+        for from_below in (False, True):
+            ends = [_End(net, (part.name, pin), (x + where.x, y0 + where.y), way) for number, (part, where) in enumerate(zip(parts, placed))
+                    if (number in below) == from_below for net, pin, (x, y0), way in where.block.pins if net in nets]
+            taps += _taps(nets, ends, y, from_below)
+        left = min(tap.spot[0] for tap in taps) - GRID
+        if any(tap.from_below for tap in taps):  # The name stands under the end of the bus.
+            left -= GRID * ceil(text_width(name) / GRID)
+        found.append(BusLine(name, tuple(nets), tuple(taps), left, max(tap.end[0] for tap in taps) + 2 * GRID, y))
     return found
+
+
+def height_under(bottom: float) -> float:
+    """Where the bus goes under parts that end there."""
+    return GRID * round((bottom + ROOM) / GRID)
+
+
+def _taps(nets: Sequence[str], ends: Sequence[_End], y: float, from_below: bool) -> list[Tap]:
+    places = sorted((group for net in nets for group in _neighbours([end for end in ends if end.net == net])), key=_middle)
+    taps, last = [], float("-inf")
+    for group in places:
+        straight = GRID * round(_middle(group) / GRID)
+        last = straight if straight >= last + CLOSEST else last + APART
+        spot = (last, y + GRID if from_below else y - GRID)
+        taps.append(Tap(group[0].net, tuple(end.pin for end in group), tuple((end.spot, end.way) for end in group), spot, from_below))
+    return taps
 
 
 class _End(NamedTuple):
@@ -119,7 +144,7 @@ def _neighbours(ends: Sequence[_End]) -> list[list[_End]]:
 
 def wires_of(lines: Sequence[BusLine]) -> dict[str, list[tuple[Point, Point]]]:
     """What the router has to join: every tap with its pins."""
-    return {f"{tap.net}{_MARK}{line.name}{number}": [*tap.leads, (tap.above, (0, -1))]
+    return {f"{tap.net}{_MARK}{line.name}{number}": [*tap.leads, (tap.start, (0, tap.way))]
             for line in lines for number, tap in enumerate(line.taps)}
 
 
@@ -155,10 +180,10 @@ def write_bus(design: ET.Element, line: BusLine, paths: Mapping[str, list[list[P
 
 def _down_to(tap: Tap, paths: Sequence[Sequence[Point]]) -> list[list[Point]]:
     """Lengthen the wire past the net name, down to the tap."""
-    ending = [path for path in paths if tap.above in (path[0], path[-1])]
+    ending = [path for path in paths if tap.start in (path[0], path[-1])]
     if len(ending) != 1:
-        return [*map(list, paths), [tap.above, tap.spot]]
-    longer = [*ending[0], tap.spot] if ending[0][-1] == tap.above else [tap.spot, *ending[0]]
+        return [*map(list, paths), [tap.start, tap.spot]]
+    longer = [*ending[0], tap.spot] if ending[0][-1] == tap.start else [tap.spot, *ending[0]]
     return [longer if path is ending[0] else list(path) for path in paths]
 
 
@@ -168,7 +193,7 @@ def _entry(tap: Tap, number: str, connector: str, stroke: str) -> ET.Element:
         **FLAGS, "Stretchable": "0", "PenColor": WIRE_COLOR, "FgColor": WIRE_COLOR, **font(9), "Pen-Style": "0", "Pen-Width": "1",
         "Pen-Color": WIRE_COLOR, **HERE, "Transformer-M20": f"{x:g}", "Transformer-M21": f"{y:g}", "Hidden": "0", "Container": "0",
         "Type": "", "ToolTip": "", "Prompt": "", "UserDefinedLabelPos": "1", "LabelPos": "0", "HorizLabelPos": "0",
-        "ConnectorAtStartPoint": "1", "StartX": "0", "StartY": "0", "EndX": f"{GRID}", "EndY": f"{GRID}", "ShowLabel": "1", "ShowNetName": "0"})
+        "ConnectorAtStartPoint": "1", "StartX": "0", "StartY": "0", "EndX": f"{GRID}", "EndY": f"{-tap.way * GRID}", "ShowLabel": "1", "ShowNetName": "0"})
     _modifier(item, "BUS_ENTRY", tap.net)
     objects = ET.Element("Objects")
     pin = make_item("CIITPinConnectorComp", connector, {
@@ -178,7 +203,7 @@ def _entry(tap: Tap, number: str, connector: str, stroke: str) -> ET.Element:
     line = ET.SubElement(objects, "Item", ID=stroke, Class="CODLineComp")
     ET.SubElement(line, "CODLineComp", {
         "Class": "CODLineComp", **FLAGS, "ArrowAtSource": "0", "ArrowAtTarget": "0", "pt0X": "0", "pt0Y": "0", "pt1X": f"{GRID}",
-        "pt1Y": f"{GRID}", "PenColor": "0", "FgColor": "0", "BgColor": "16777215", "Pen-Style": "0", "Pen-Width": "1",
+        "pt1Y": f"{-tap.way * GRID}", "PenColor": "0", "FgColor": "0", "BgColor": "16777215", "Pen-Style": "0", "Pen-Width": "1",
         "Pen-Color": WIRE_COLOR, "Hidden": "0"})
     item[0].insert(0, objects)
     return item

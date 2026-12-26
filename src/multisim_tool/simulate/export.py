@@ -21,6 +21,7 @@ from ..parts.settings import needs_settings, read_settings, set_block
 from ..parts.shown import shown_values, wrong_labels
 from ..parts.template import part_models, part_numbers, read_buses
 from .logic import LOGIC, with_logic_blocks
+from .unwrap import body, unwrapped, with_parameter_values
 
 LOAD_SECONDS = 45  # Large designs need several seconds, more on a busy computer.
 HUGE = 1e29  # Multisim puts 1e30 ohms across each capacitor.
@@ -68,7 +69,7 @@ def _chip_numbers(circuit: Circuit, models: Mapping[str, tuple[str, str]]) -> di
     for part in circuit.parts:
         if part.kind != "X" or not (value := part.value.split()[0].lower()).startswith("logic_"):
             continue
-        name, model = circuit.on_sheet(part.name).lower(), value.removeprefix("logic_")
+        name, model = part.name[1:].lower(), value.removeprefix("logic_")
         its = models.get(name) or models.get(name[:-1])
         if model in number_of and (its is None or its[0] != model):
             found[name] = number_of[model]
@@ -175,6 +176,8 @@ def clean_listing(text: str, title: str, nets: Iterable[str], parts: Iterable[st
     circuit = read_netlist("\n".join([f"* {title}", *with_logic_blocks(lines[start:])]))
     net_names = {name.lower(): name for name in nets}
     part_names = {name.lower(): name for name in parts}
+    circuit, new_names = unwrapped(with_parameter_values(circuit), net_names, part_names)
+    part_names |= new_names
     simple = {item.name.lower(): found for item in circuit.subcircuits if (found := _simple(item))}
     empty = {model.name.lower() for model in circuit.models if re.search(r"\sr\((\s*tc[12]=0)*\s*\)$", model.text, re.I)}
     merged = _without_chip_supplies(_without_helpers(circuit.parts))
@@ -211,16 +214,18 @@ def _once(lines: Iterable[str]) -> Iterator[str]:
 
 def _simple(item: Subcircuit) -> tuple[str, str] | None:
     """Multisim wraps a plain resistor or capacitor in a subcircuit. Unwrap it."""
-    body = "\n".join(line.strip() for line in item.text.splitlines()[1:-1])
-    if (half := _HALF.fullmatch(body)) and half[1] == half[2]:
+    text = body(item)
+    if (half := _HALF.fullmatch(text)) and half[1] == half[2]:
         return "R", _tidy(half[1])
-    if (capacitor := _CAPACITOR.fullmatch(body)) and float(capacitor[1]) >= HUGE:
+    if (capacitor := _CAPACITOR.fullmatch(text)) and float(capacitor[1]) >= HUGE:
         return "C", _tidy(capacitor[2])
     return None
 
 
 def _tidy(value: str) -> str:
     """`0.0001` -> `100u`, unless that would change the value."""
+    if "{" in value:
+        return value  # A parameter, such as `{r}`.
     number = read_number(value)
     short = write_number(number)
     return short if abs(read_number(short) - number) <= 1e-9 * abs(number) else value

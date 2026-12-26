@@ -6,8 +6,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from itertools import combinations
 from math import ceil
 
 from ..parts.template import Template, Turn, UPRIGHT
@@ -91,7 +92,7 @@ def blocks_of(part: Wanted, template: Template, label: str, rails: Mapping[str, 
             pins = tuple((net, pin, shape.pins[pin], shape.ways[pin]) for pin, net in part.nets.items() if net not in rails)
             boxes = [shape.body, *(tag.box for tag in tags), *([shape.text] if shape.text else [])]
             boxes += [(x, y, x, y) for x, y in shape.pins.values()]
-            cost = _cost(part, shape, tags, rails, volts) + COVERED * _covered(shape, tags) + WALLED_IN * _walled_in(shape, pins)
+            cost = _cost(part, shape, tags, rails, volts) + COVERED * (_covered(shape, tags) + clashes(tags)) + WALLED_IN * _walled_in(shape, pins)
             found.append(Block(shape, tags, pins, around(boxes), cost))
     return found
 
@@ -106,6 +107,11 @@ def _covered(shape: Shape, tags: tuple[Tag, ...]) -> int:
     edge = CLEAR if len(shape.pins) > 3 else 0  # Such parts have free sides, so the text need not touch a wire.
     boxes += [(min(a[0], b[0]) - edge, min(a[1], b[1]) - edge, max(a[0], b[0]) + edge, max(a[1], b[1]) + edge) for a, b in lines]
     return sum(overlaps(shape.text, box) for box in boxes)
+
+
+def clashes(tags: Sequence[Tag]) -> int:
+    """How many ground and supply symbols of one part stand on each other."""
+    return sum(overlaps(one.box, other.box) for one, other in combinations(tags, 2))
 
 
 def _walled_in(shape: Shape, pins: Iterable[tuple[str, str, Point, Point]]) -> int:

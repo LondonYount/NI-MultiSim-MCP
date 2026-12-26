@@ -115,11 +115,33 @@ class _Parts:
             others = [pin for other, pin in self.pins.get(net, ()) if other != name]
             if others and all(pin in CONTROL for pin in others):
                 continue  # A bias voltage on an input, not a supply.
-            if others and all(pin.startswith(_LOGIC_PIN) for pin in others) and not net.isdigit() and not is_supply_name(net):
+            is_input = self._only_dc_inputs() if net.isdigit() else not is_supply_name(net)
+            if others and all(pin.startswith(_LOGIC_PIN) for pin in others) and is_input:
                 continue  # An input of the logic.
             level = float(part.values.get("voltage", 0.0))
             found.setdefault(net, level if part.nets.get("1") == net else -level)
         return found
+
+    def _only_dc_inputs(self) -> bool:
+        """Numbered nets say nothing. DC sources are the inputs of the gates if nothing else could be: no switch, clock or signal."""
+        return not any(part.kind == CLOCK or "switch" in part.kind or part.kind.startswith(SIGNALS) for part in self.parts.values())
+
+    def is_comparator_output(self, net: str) -> bool:
+        """An op-amp without feedback to its minus input, with a gate behind it."""
+        if not any(pin.startswith(_LOGIC_PIN) for _, pin in self.pins.get(net, ())):
+            return False
+        return any(pin == "OUT" and self.parts[name].nets.get("IN-") not in self._through_passives(net) for name, pin in self.pins[net])
+
+    def _through_passives(self, start: str) -> set[str]:
+        seen, queue = {start}, [start]
+        while queue:
+            net = queue.pop()
+            for name, _ in self.pins.get(net, ()):
+                far = self.far_end(name, net) if self.parts[name].kind in PASSIVE else None
+                if far and far not in seen and not self.is_quiet(far):
+                    seen.add(far)
+                    queue.append(far)
+        return seen
 
     def reach(self, start: str) -> list[str]:
         """Nets a signal gets to through passive parts, until another device takes over."""
@@ -243,6 +265,7 @@ def find_roles(parts: Sequence[Wanted]) -> Roles:
     paths = _to_named_output(circuit, _paths(circuit))
     if circuit.logic and not any(circuit.is_active(name) for name in circuit.parts):
         paths = []  # A gate has no gain.
+    paths = [path for path in paths if not circuit.is_comparator_output(path.end)]  # Nor has a comparator that sets a gate.
     outputs = list(dict.fromkeys([*(path.end for path in paths), *_behind_gates(circuit)]))
     names = _names(circuit, outputs)
     notes = []

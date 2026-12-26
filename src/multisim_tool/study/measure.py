@@ -17,9 +17,9 @@ from dataclasses import asdict, dataclass, field, replace
 from typing import Any
 
 from ..connection import Multisim
-from ..draw.request import Wanted, is_open, logic_pins
+from ..draw.request import GROUND, Wanted, is_open, logic_pins
 from ..netlist import Circuit, Part
-from ..parts.logic import is_logic
+from ..parts.logic import CLOCK, is_logic
 from ..simulate import (
     AcSweep, Gain, OperatingPoint, Result, SimulationError, Transient, distortion, gain, last_periods, simulate, wave)
 from ..simulate.analyses import Analysis
@@ -34,6 +34,8 @@ NARROW = 2.0  # A band this narrow gets a finer sweep.
 PERIODS, MOST_PERIODS = 5, 60
 STEPS = 1000  # In the shortest period.
 MOST_STEPS = 100_000
+GATE_CURRENT = (("74LS", 8e-3), ("74HC", 25e-3), ("4", 1e-3))  # What an output of each family can deliver at 5 V.
+ANY_GATE_CURRENT = 25e-3
 CLIPPED = 0.1  # How far the waveform's gain may lie from the small-signal gain.
 UNSETTLED = 0.02
 SATURATED = 0.5  # Volts across the base-collector junction, which is about VCE = 0.2 V as in hand calculations.
@@ -77,12 +79,14 @@ def measure(multisim: Multisim, circuit: Circuit, parts: Sequence[Wanted], outpu
         "supply_power_w": supply_power(parts, bias),
     }
     if has_logic(parts):
-        logic = study_logic(multisim, circuit, [_with_names(part, roles.names) for part in parts])
+        named = [_with_names(part, roles.names) for part in parts]
+        logic = study_logic(multisim, circuit, named)
         its = dict(logic.summary)
         notes += its.pop("notes", [])
         summary["logic"] = its
         if loose := sorted({part.name for part in parts if is_logic(part.kind) for pin, net in part.nets.items() if is_open(net) and pin not in logic_pins(part)[1]}):
             notes.append(f"{', '.join(loose)}: an input that is not connected counts as low here and in Multisim. A real chip needs it wired.")
+        notes += overloaded_gates(named, logic.result or bias)
         if logic.result:
             results["transient"], runs["transient"] = logic.result, (logic.circuit, logic.analysis)
         if not roles.paths and (rates := _rates(parts, its)) and _drives_analog(parts, roles):
@@ -183,6 +187,33 @@ def currents(circuit: Circuit, bias: Result) -> dict[str, dict[str, float]]:
             volts = _volts(bias, part.nodes[0]) - _volts(bias, part.nodes[1])
             found[part.name] = {"a": amps, "w": abs(volts * amps)}
     return found
+
+
+def overloaded_gates(parts: Sequence[Wanted], seen: Result) -> list[str]:
+    """The gates of the simulator deliver any current. Say so when a resistor asks for more than a real one can."""
+    notes = []
+    for gate in parts:
+        if not is_logic(gate.kind) or gate.kind == CLOCK:
+            continue
+        most = next((amps for start, amps in GATE_CURRENT if gate.number.upper().startswith(start)), ANY_GATE_CURRENT)
+        for net in {gate.nets[pin] for pin in logic_pins(gate)[1]}:
+            loads = [part for part in parts if part.kind == "resistor" and net in part.nets.values() and len(set(part.nets.values())) == 2]
+            needed = sum(_most_current(part, seen) for part in loads)
+            if needed > most:
+                notes.append(f"{gate.name} would have to deliver {needed * 1e3:.3g} mA at {net}, but a real one gives about {most * 1e3:g} mA. "
+                             "The simulation does not show this. Use a larger resistor or a transistor.")
+    return notes
+
+
+def _most_current(resistor: Wanted, seen: Result) -> float:
+    ohms = float(resistor.values.get("resistance", 0.0))
+    try:
+        traces = [[0.0] * len(seen.points) if net == GROUND else seen[f"V({net})"] for net in resistor.nets.values()]
+    except KeyError:
+        return 0.0
+    if not ohms:
+        return 0.0
+    return max((abs(a - b) for a, b in zip(*traces)), default=0.0) / ohms
 
 
 def _volts(result: Result, net: str) -> float:

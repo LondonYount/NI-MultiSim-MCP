@@ -43,7 +43,7 @@ possible.
 - **Hex display:** pin 1 is the lowest bit, pin 4 the highest.
 - **Buses:** several signals can be drawn as one thick line.
 - **Open inputs count as low** in the simulation. On a real board, connect every unused input.
-- **Limits:** programmable logic (PLD), function generators, resistor packs and very large circuits cannot be redrawn.
+- **Limits:** programmable logic (PLD) and very large circuits cannot be redrawn. A function generator is redrawn as a voltage source, and a resistor pack as single resistors.
 
 ## Files
 

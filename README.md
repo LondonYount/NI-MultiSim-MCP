@@ -95,9 +95,9 @@ The answer also shows how each part was calculated. The op-amps are ideal unless
 
 - It works only on Windows, with Multisim on the same computer. The websites claude.ai and chatgpt.com cannot reach it.
 - One sheet per design.
-- **Logic circuits:** gates, flip-flops and 74 or 4000 series chips can be built, simulated and redrawn. Programmable logic (PLD),
-  function generators, resistor packs and very large logic circuits cannot be redrawn. An open logic input counts as low in
-  the simulation, so connect every unused input on a real board.
+- **Logic circuits:** gates, flip-flops and 74 or 4000 series chips can be built, simulated and redrawn. Programmable logic (PLD)
+  and very large logic circuits cannot be redrawn. An open logic input counts as low in the simulation, so connect every
+  unused input on a real board.
 - A simulation is not a measurement. Check important results on the real circuit.
 
 ## License

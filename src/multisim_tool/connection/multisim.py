@@ -16,7 +16,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-START_SECONDS = 60.0
+START_SECONDS = 180.0  # Multisim starts in 5 s, but the first time after the computer was turned on it can take minutes.
 REQUEST_SECONDS = 60.0
 CLOSE_SECONDS = 10.0
 # Multisim closes by itself now and then. These requests need nothing from

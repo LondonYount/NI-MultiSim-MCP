@@ -9,9 +9,9 @@ from __future__ import annotations
 import re
 import xml.etree.ElementTree as ET
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from itertools import chain, count
+from itertools import chain, combinations, count
 from pathlib import Path
 
 from ..connection import workspace
@@ -23,9 +23,10 @@ from ..parts.sections import LETTERS, gate, gates_of, pin_of_gate
 from ..parts.template import as_connector, simulation_pins
 from ..parts.values import DEFAULTS, short, size_text
 from .arrange import Placed, arrange_and_judge
-from .block import Block, around, blocks_of, Tag
-from .bus import BusLine, check_buses, is_tap_wire, lay_out, wires_of, write_bus
-from .groups import NAME_AT, SIGNAL, Link, area_of, is_linked, link_blocks, own_net, side_by_side, split
+from .block import Block, around, blocks_of, overlaps, Tag
+from .bus import BusLine, check_buses, height_under, is_tap_wire, lay_out, wires_of, write_bus
+from .bus import ROOM as BUS_ROOM
+from .groups import NAME_AT, SIGNAL, Link, area_of, is_linked, joined, link_blocks, own_net, side_by_side, split
 from .helpers import in_order
 from .check import untidy, wrong_connections
 from .names import comment_lines, is_chosen, line_box, lowered, name_spots, show_names, write_size, write_texts
@@ -41,17 +42,21 @@ from .wires import connect, sheet_pins
 from .wishes import Wish, shortfall
 
 EDGE = (6 * GRID, 7 * GRID)  # Free space at the top left of the sheet.
+FRAME = 3 * GRID  # The frame of the sheet, with a little space.
 LARGER_SHEET = 40.0
 WIDER = (1.0, 1.3, 1.7, 2.2)  # Times as far apart.
 MANY_PARTS = 30  # Above this every drawing takes long, so fewer are tried.
 UNTIDY = 60.0
 SEEDS = 16  # Drawings to try. The best one is kept.
+MANY_CHIP_PINS, CHIP_SEEDS = 80, 4  # Between chips with many wires each drawing takes a minute.
 NO_PROBE = 60.0  # For a probe that finds no room.
 STYLES = (False, True)  # Compact, and with the parts in rows.
 UNCONVENTIONAL = 0.4  # Of what the search pays for parts that are turned or placed in an unusual way.
 IN_ROWS_FROM = 11  # Parts of one circuit.
 SEARCH_TWICE = 22  # Parts. A second search of a larger circuit takes too long.
+ON_BOTH_SIDES = 6  # A bus with this many separate circuits gets them above and below it. One row would be too long.
 MOST_TRIES = 16  # As long as no drawing has room for all wires.
+ISLANDS_APART = 5 * GRID  # Along a bus, with room for a wire on both sides.
 RAIL_PINS = 2  # A supply with this many users gets symbols instead of wires.
 
 
@@ -72,6 +77,7 @@ class Drawing:
     probes: Mapping[str, Spot] = field(default_factory=dict)
     links: tuple[Link, ...] = ()  # Named connectors between separate circuits.
     in_rows: bool = False
+    below: tuple[str, ...] = ()  # The parts under the bus.
     renamed: Mapping[str, str] = field(default_factory=dict)  # Parts that Multisim cannot give the name asked for.
 
 
@@ -83,6 +89,7 @@ class _Try:
     placed: list[Placed]
     in_rows: bool
     steps: int = 0  # Small steps in its wires.
+    below: frozenset[int] = frozenset()  # The parts under the bus, counted within the circuit.
 
 
 class DrawError(RuntimeError):
@@ -173,6 +180,8 @@ def plan(library: Library, parts: Sequence[Wanted], volts: Mapping[str, float] |
         groups = [[index for group in groups for index in group]] if groups else []
     everything = _Circuit([*local, *marks], options, rails, volts, on_bus, moved, buses, probes, wishes, lower)
     seeds = min(seeds, max(2, 4 * MANY_PARTS // len(parts))) if len(parts) > MANY_PARTS else seeds
+    if any(part.kind == CHIP for part in parts) and sum(len(part.nets) for part in parts) > MANY_CHIP_PINS:
+        seeds = min(seeds, CHIP_SEEDS)
     tries = _alike([[_best(everything, group, supplies_at if len(groups) == 1 else [], seeds, start, style) for style in styles]
                     for group, styles in _styles(everything, groups, start)])
     where: dict[int, Placed] = {}
@@ -181,11 +190,15 @@ def plan(library: Library, parts: Sequence[Wanted], volts: Mapping[str, float] |
     order = [*where, *alone]
     where = dict(zip(order, _add_supplies([where[i] for i in where], supplies_at, lower)))
     placed = [where[i] for i in range(len(parts) + len(marks))]
-    lines, routes = everything.wired(range(len(placed)), placed)
+    below = frozenset(group[i] for one, group in zip(tries, groups) for i in one.below)
+    lines, routes = everything.wired(range(len(placed)), placed, below)
+    if inward := _off_the_frame(routes):
+        placed = [replace(its, x=its.x + inward[0], y=its.y + inward[1]) for its in placed]
+        lines, routes = everything.wired(range(len(placed)), placed, below)
     for one, group in zip(tries, groups):
         if one.in_rows:
             placed = level_symbols(placed, group, routes, rails)
-    page = _page(placed, lines)
+    page = _page_with_wires(_page(placed, lines), routes)
     problems = untidy(everything.parts, placed, routes, (EDGE[0] + page.room[0], EDGE[1] + page.room[1]))
     faults = habits(everything.parts, placed, routes, rails)
     wires = {net: paths for net, paths in routes.paths.items() if not is_tap_wire(net)}
@@ -199,7 +212,8 @@ def plan(library: Library, parts: Sequence[Wanted], volts: Mapping[str, float] |
         notes.append(f"No free space to show the name of net {', '.join(sorted(nameless))}. It is kept in the file.")
     links = tuple(Link(own_net(mark.nets["1"]), its) for mark, its in zip(marks, placed[len(parts):]))
     return Drawing(tuple(parts), tuple(templates), tuple(placed[:len(parts)]), routes, rails, tuple(problems), tuple(notes), names, tuple(lines),
-                   faults, page, supplies, probed, links, any(one.in_rows for one in tries), renamed)
+                   faults, page, supplies, probed, links, any(one.in_rows for one in tries),
+                   tuple(parts[i].name for i in sorted(below)), renamed)
 
 
 @dataclass(frozen=True)
@@ -217,8 +231,9 @@ class _Circuit:
     wishes: Sequence[Wish]
     lower: int
 
-    def wired(self, group: Sequence[int], placed: Sequence[Placed]) -> tuple[list[BusLine], Routes]:
-        lines = lay_out(self.buses, [self.parts[i] for i in group], placed, area_of(placed)[3])
+    def wired(self, group: Sequence[int], placed: Sequence[Placed], below: Collection[int] = ()) -> tuple[list[BusLine], Routes]:
+        above = [its for i, its in enumerate(placed) if i not in below and its.block.pins] if below else placed
+        lines = lay_out(self.buses, [self.parts[i] for i in group], placed, area_of(above)[3], below)
         return lines, _route(placed, lines)
 
 
@@ -230,7 +245,8 @@ def _best(circuit: _Circuit, group: Sequence[int], supplies: Sequence[Block], se
     earlier = [before.get(circuit.parts[i].name) or before[f"connector {marks.index(i)}"] for i in group] if start else []
     best: _Try | None = None
     trouble: RouteError | None = None
-    tasks = [(circuit, group, supplies, seed, in_rows, earlier) for seed in range(max(seeds, MOST_TRIES))]
+    below = {i for i, at in enumerate(group) if start and circuit.parts[at].name in start.below}
+    tasks = [(circuit, group, supplies, seed, in_rows, earlier, below) for seed in range(max(seeds, MOST_TRIES))]
     for done, found in enumerate(chain(in_order(_tried, tasks[:seeds], RouteError), in_order(_tried, tasks[seeds:], RouteError)), 1):
         if isinstance(found, RouteError):
             trouble = found
@@ -271,12 +287,19 @@ def _alike(tries: Sequence[Sequence[_Try]]) -> list[_Try]:
 
 
 def _tried(circuit: _Circuit, group: Sequence[int], supplies: Sequence[Block], seed: int, in_rows: bool, earlier: Sequence[Placed],
-           strict: bool = False) -> _Try:
+           below: Collection[int] = (), strict: bool = False) -> _Try:
     parts = [circuit.parts[i] for i in group]
     names = {part.name for part in parts}
-    placed, oddity = arrange_and_judge(parts, [circuit.options[i] for i in group], circuit.rails, circuit.volts, seed, on_bus=circuit.on_bus,
-                     wishes=circuit.moved, start=earlier, in_rows=in_rows, strict=strict)
-    placed, lines, routes = _wired_with_room(circuit, group, placed, any(part.kind == CHIP for part in parts))
+    islands = [list(range(len(group)))] if earlier else _islands(circuit, group)
+    placed, oddity = [], 0.0
+    for island in islands:
+        its, odd = arrange_and_judge([parts[i] for i in island], [circuit.options[group[i]] for i in island], circuit.rails, circuit.volts, seed,
+                                     on_bus=circuit.on_bus, wishes=circuit.moved, start=earlier, in_rows=in_rows, strict=strict)
+        placed, oddity = [*placed, *its], oddity + odd
+    placed = [its for _, its in sorted(zip(chain(*islands), placed), key=lambda one: one[0])]
+    rows = _two_rows(islands, placed, circuit.on_bus) if len(islands) > 1 else [[[i for i in range(len(group)) if (i in below) == low]] for low in (False, True)] if below else []
+    below = frozenset(i for island in rows[1] for i in island) if rows else frozenset()
+    placed, lines, routes = _wired_with_room(circuit, group, placed, any(part.kind == CHIP for part in parts), rows)
     page = _page(_add_supplies(placed, supplies, circuit.lower), lines)
     problems = untidy(parts, placed, routes, (1e9, 1e9))
     faults = habits(parts, placed, routes, circuit.rails)
@@ -285,23 +308,93 @@ def _tried(circuit: _Circuit, group: Sequence[int], supplies: Sequence[Block], s
     missing = unmet([wish for wish in circuit.wishes if wish.part in names], parts, placed)
     score = routes.cost + UNTIDY * (len(problems) + len(missing)) + LARGER_SHEET * PAGES.index(page) + price(faults) + NO_PROBE * len(homeless)
     score += UNCONVENTIONAL * oddity
-    return _Try(score, placed, in_rows, routes.steps)
+    return _Try(score, placed, in_rows, routes.steps, below)
 
 
-def _wired_with_room(circuit: _Circuit, group: Sequence[int], placed: list[Placed], has_chips: bool) -> tuple[list[Placed], list[BusLine], Routes]:
-    """Between chips with many wires there may be no room for all of them. Then the parts move away from each other."""
+def _wired_with_room(circuit: _Circuit, group: Sequence[int], placed: list[Placed], has_chips: bool,
+                     rows: Sequence[Sequence[Sequence[int]]] = ()) -> tuple[list[Placed], list[BusLine], Routes]:
+    """Between chips with many wires there may be no room for all of them, or parts end up on top of each other. Then the parts move away from each other."""
+    below = {i for island in rows[1] for i in island} if rows else ()
     for more in WIDER if has_chips else ():
         apart = [replace(its, x=round(its.x * more / GRID) * GRID, y=round(its.y * more / GRID) * GRID) for its in placed]
+        apart = _beside_the_bus(rows, apart) if rows else apart
+        if more < WIDER[-1] and _any_touch(apart):
+            continue
         try:
-            return apart, *circuit.wired(group, apart)
+            return apart, *circuit.wired(group, apart, below)
         except RouteError:
             continue
-    return placed, *circuit.wired(group, placed)
+    placed = _beside_the_bus(rows, placed) if rows else placed
+    return placed, *circuit.wired(group, placed, below)
+
+
+def _islands(circuit: _Circuit, group: Sequence[int]) -> list[list[int]]:
+    """The circuits that only a bus joins, if there are too many for one row above it."""
+    parts = [circuit.parts[i] for i in group]
+    if len(circuit.buses) != 1:
+        return [list(range(len(parts)))]
+    of = joined(parts, {*circuit.rails, *circuit.on_bus})
+    found = [[i for i, its in enumerate(of) if its == one] for one in dict.fromkeys(of)]
+    return found if len(found) >= ON_BOTH_SIDES else [list(range(len(parts)))]
+
+
+def _two_rows(islands: Sequence[Sequence[int]], placed: Sequence[Placed], on_bus: Collection[str]) -> list[list[Sequence[int]]]:
+    """The largest circuit stands above the bus. Pins look at the bus, and any other circuit goes where the row is shorter."""
+    largest = max(islands, key=len)
+    rows: list[list[Sequence[int]]] = [[largest], []]
+    lengths = [_width(largest, placed), 0.0]
+    looks = {id(island): sum(way[1] for i in island for net, _, _, way in placed[i].block.pins if net in on_bus) for island in islands}
+    for island in sorted(islands, key=lambda one: not looks[id(one)]):  # First those that have only one good side.
+        if island is not largest:
+            down = looks[id(island)]
+            row = (0 if down > 0 else 1) if down else lengths.index(min(lengths))
+            rows[row].append(island)
+            lengths[row] += _width(island, placed)
+    return [sorted(row, key=lambda one: (one is not largest, islands.index(one))) for row in rows]
+
+
+def _width(island: Sequence[int], placed: Sequence[Placed]) -> float:
+    left, _, right, _ = area_of([placed[i] for i in island])
+    return right - left + ISLANDS_APART
+
+
+def _beside_the_bus(rows: Sequence[Sequence[Sequence[int]]], placed: Sequence[Placed]) -> list[Placed]:
+    """One row stands on the level just above the bus, the other one just below it."""
+    found = list(placed)
+    under = height_under(0.0) + BUS_ROOM
+    for row, is_below in zip(rows, (False, True)):
+        x = 0.0
+        for island in row:
+            left, top, right, bottom = area_of([placed[i] for i in island])
+            dx, dy = _snap(x - left), _snap(under - top) if is_below else _snap(-bottom)
+            for i in island:
+                found[i] = replace(placed[i], x=placed[i].x + dx, y=placed[i].y + dy)
+            x += right - left + ISLANDS_APART
+    return found
+
+
+def _any_touch(placed: Sequence[Placed]) -> bool:
+    boxes = [_at(its.block.box, its) for its in placed]
+    return any(overlaps(a, b) for a, b in combinations(boxes, 2))
 
 
 def _page(placed: Sequence[Placed], lines: Sequence[BusLine]) -> Page:
     left, top, right, bottom = around([area_of(placed), *(line.box for line in lines)])
     return page_for(right - left, bottom - top)
+
+
+def _off_the_frame(routes: Routes) -> tuple[int, int] | None:
+    """How far the drawing has to move, so that no wire lies on the left or upper frame of the sheet."""
+    spots = [spot for paths in routes.paths.values() for path in paths for spot in path]
+    right, down = (max(0, FRAME - _snap(min((spot[axis] for spot in spots), default=FRAME))) for axis in (0, 1))
+    return (right, down) if right or down else None
+
+
+def _page_with_wires(page: Page, routes: Routes) -> Page:
+    """A larger sheet if a wire would lie on the right or lower frame."""
+    spots = [spot for paths in routes.paths.values() for path in paths for spot in path]
+    x, y = (max((spot[axis] for spot in spots), default=0) for axis in (0, 1))
+    return next((one for one in PAGES[PAGES.index(page):] if x <= one.width - FRAME and y <= one.height - FRAME), PAGES[-1])
 
 
 def unmet(wishes: Sequence[Wish], parts: Sequence[Wanted], placed: Sequence[Placed]) -> list[Wish]:
@@ -335,7 +428,8 @@ def _probe_spots(nets: Sequence[str], wires: Mapping[str, Sequence[Sequence[Poin
 
 
 def _tap_room(line: BusLine) -> Box:
-    return (line.left, line.y - 3 * GRID, line.right + 2 * GRID, line.y + 2 * GRID)
+    under = 4 if any(tap.from_below for tap in line.taps) else 2
+    return (line.left, line.y - 3 * GRID, line.right + 2 * GRID, line.y + under * GRID)
 
 
 def _taken(placed: Sequence[Placed]) -> list[Box]:
@@ -567,19 +661,27 @@ def is_package(part: Wanted) -> bool:
 
 
 def name_numbers(parts: Sequence[Wanted]) -> tuple[list[Wanted], list[str]]:
-    """Multisim drops leading zeros and has no part number 0, so it would rename `R0` and `R01` itself."""
-    split = {part.name: re.fullmatch(r"(.*?\D)(0\d*)", part.name) for part in parts}
+    """Multisim would rename some parts itself: it drops leading zeros, has no part number 0, and cuts `R1_1` after the first number."""
+    split = {part.name: _number_to_change(part.name) for part in parts}
     taken = {part.name.lower() for part in parts if not split[part.name]}
     done, notes = [], []
     for part in parts:
         if found := split[part.name]:
-            letters, start = found[1], max(int(found[2]), 1)
+            letters, start = found[0], max(found[1], 1)
             name = next(name for i in count(start) if (name := f"{letters}{i}").lower() not in taken)
             taken.add(name.lower())
-            notes.append(f"{part.name} is drawn as {name}, because Multisim does not keep a number that starts with 0.")
+            notes.append(f"{part.name} is drawn as {name}, because Multisim does not keep {'a number that starts with 0' if part.name[len(letters):].isdigit() else 'a name with two numbers'}.")
             part = replace(part, name=name)
         done.append(part)
     return done, notes
+
+
+def _number_to_change(name: str) -> tuple[str, int] | None:
+    """The letters and the number of a name that Multisim would not keep."""
+    if two := re.fullmatch(r"(\D+)(\d+)\D.*\d", name):
+        return two[1], int("".join(re.findall(r"\d+", name)))
+    zero = re.fullmatch(r"(.*?\D)(0\d*)", name)
+    return (zero[1], int(zero[2])) if zero else None
 
 
 def name_packages(parts: Sequence[Wanted], templates: Sequence[Template] = ()) -> tuple[list[Wanted], list[str]]:
@@ -715,7 +817,7 @@ def _route(placed: Sequence[Placed], buses: Sequence[BusLine] = ()) -> Routes:
         for net, ends in wires.items():
             reserved |= {spot: net for spot, _ in ends}
         for tap, net in zip(line.taps, wires):
-            reserved |= {spot: net for spot in _steps([tap.above, tap.spot])}
+            reserved |= {spot: net for spot in _steps([tap.start, tap.spot])}
     return route(nets, obstacles, reserved)
 
 

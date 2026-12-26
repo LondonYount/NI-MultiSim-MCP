@@ -41,6 +41,7 @@ _SIMPLE = {"R": ("resistor", "resistance"), "C": ("capacitor", "capacitance"), "
 _OPAMP_PINS = ("IN+", "IN-", "OUT")
 # Part numbers worth looking up. An unknown one makes Multisim close.
 _REAL = re.compile(r"(1N|2N|2SC|BC|BD|BF|IRF|MPS|TIP)\d+\w*", re.I)
+_SWITCH_OHMS = re.compile(r"\b(ron|roff)\s*=\s*([\d.]+(?:e[+-]?\d+)?)", re.I)
 _MODEL = re.compile(r"\.model\s+(\S+)\s+(\w+)\s*(.*)", re.I | re.S)
 
 
@@ -240,6 +241,7 @@ def _basic_block(part: Part, text: str) -> Wanted | None:
     if low.startswith("switch") and len(part.nodes) in (2, 3):
         two_way = len(part.nodes) == 3
         closed = read_block(text).get("closed", 0.0)
+        given = {key.lower(): read_number(value) for key, value in reversed(_SWITCH_OHMS.findall(text))} | given  # The first one is the default.
         values = {"position": 3.0 if closed else 1.0} if two_way else {"closed": closed}
         values |= {name: given[key] for key, name in (("ron", "on_resistance"), ("roff", "off_resistance")) if key in given}
         return Wanted(part.name, "two-way switch" if two_way else "switch", dict(zip("123", part.nodes)), values=values)

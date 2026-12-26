@@ -67,7 +67,7 @@ def split(parts: Sequence[Wanted], rails: Collection[str], connectors: Collectio
     asked = {net.lower() for net in connectors}
     links = {net for part in parts for net in part.nets.values() if net.lower() in asked and net not in rails}
     while True:
-        group = _with_loads(parts, _group(parts, {*rails, *links}), links)
+        group = _with_loads(parts, joined(parts, {*rails, *links}), links)
         useless = {net for net in links if len({group[i] for i, part in enumerate(parts) if net in part.nets.values()}) < 2}
         if not useless:
             break
@@ -99,7 +99,8 @@ def _with_loads(parts: Sequence[Wanted], group: Sequence[int], links: Collection
     return found
 
 
-def _group(parts: Sequence[Wanted], cut: Collection[str]) -> list[int]:
+def joined(parts: Sequence[Wanted], cut: Collection[str]) -> list[int]:
+    """The circuit each part belongs to, if the nets in `cut` join nothing."""
     group = list(range(len(parts)))
     for net in sorted({net for part in parts for net in part.nets.values()} - set(cut)):
         old = {group[i] for i, part in enumerate(parts) if net in part.nets.values()}
@@ -150,4 +151,4 @@ def _snap(value: float) -> int:
     return round(value / GRID) * GRID
 
 
-__all__ = ["CONNECTOR", "Link", "NAME_AT", "area_of", "is_linked", "link_blocks", "own_net", "side_by_side", "split"]
+__all__ = ["CONNECTOR", "Link", "NAME_AT", "area_of", "is_linked", "joined", "link_blocks", "own_net", "side_by_side", "split"]

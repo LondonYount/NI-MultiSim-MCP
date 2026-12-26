@@ -25,7 +25,7 @@ class Page:
         return self.width - _BORDER[0], self.height - _BORDER[1]
 
 
-PAGES = (Page("A", 960, 720), Page("B", 1536, 960), Page("C", 2016, 1536))
+PAGES = (Page("A", 960, 720), Page("B", 1536, 960), Page("C", 2016, 1536), Page("D", 3168, 2016))
 
 
 def page_for(width: float, height: float) -> Page:

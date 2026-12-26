@@ -62,6 +62,7 @@ class Circuit:
     buses: Mapping[str, tuple[str, ...]] = field(default_factory=dict)  # Nets that share a bus on the sheet.
     sheet_names: Mapping[str, str] = field(default_factory=dict)  # `qt1` -> `T1`: a netlist wants the kind's letter first.
     sheet_notes: tuple[str, ...] = ()  # Where the drawing says something else than the circuit.
+    replaced: tuple[str, ...] = ()  # What is read in another form than it has on the sheet.
 
     @property
     def nodes(self) -> tuple[str, ...]:
@@ -98,7 +99,9 @@ FREE_TEXT = set("VIBEGFH")  # Keep what follows the nodes exactly as written.
 SETTINGS = {".param", ".ic", ".nodeset", ".options", ".option", ".temp", ".global", ".func"}
 ANALYSES = {".op", ".dc", ".ac", ".tran", ".noise", ".tf", ".sens", ".disto", ".four", ".pz", ".print", ".plot", ".probe", ".save", ".meas", ".measure"}
 # Everything else is refused, because the simulator also knows commands that read and write files or start programs.
-IN_BLOCKS = {".subckt", ".ends", ".model", ".params", ".if", ".elseif", ".else", ".endif", ".save", ".print", ".plot", ".probe"}
+# Multisim itself writes `.mergenodes`, which joins two nodes of a block.
+IN_BLOCKS = {".subckt", ".ends", ".model", ".params", ".if", ".elseif", ".else", ".endif", ".save", ".print", ".plot", ".probe", ".mergenodes"}
+ONLY_NAMES = {".circuitparams"}  # Multisim lists which parameters it shows in a table. Their values stand in `.param` lines.
 _FILE = re.compile(r"\b(\w+_)?file\s*=", re.I)
 
 
@@ -111,6 +114,7 @@ def read_netlist(text: str, real_parts: Container[str] = ()) -> Circuit:
     parts: list[tuple[int, str]] = []
     models, subcircuits, settings, left_out = [], [], [], []
     block: list[str] = []
+    depth = 0  # A block can hold blocks of its own.
     for number, line in lines:
         if line.startswith("*"):
             continue
@@ -119,9 +123,10 @@ def read_netlist(text: str, real_parts: Container[str] = ()) -> Circuit:
         word = line.split()[0].lower()
         if block or word == ".subckt":
             block.append(line)
+            depth += (word == ".subckt") - (word == ".ends")
             if word.startswith(".") and word not in IN_BLOCKS | SETTINGS:
                 raise NetlistError(f"Line {number}: {word} is not supported.")
-            if word == ".ends":
+            if depth == 0:
                 subcircuits.append(Subcircuit(block[0].split()[1], "\n".join(block)))
                 block = []
         elif not word.startswith("."):
@@ -134,6 +139,8 @@ def read_netlist(text: str, real_parts: Container[str] = ()) -> Circuit:
             settings.append(line)
         elif word in ANALYSES:
             left_out.append(line)
+        elif word in ONLY_NAMES:
+            continue
         else:
             raise NetlistError(f"Line {number}: {word} is not supported.")
     if block:
@@ -263,6 +270,7 @@ def _check_value(part: Part, circuit: Circuit) -> None:
 
 def _warnings(circuit: Circuit) -> Iterator[str]:
     yield from circuit.sheet_notes
+    yield from circuit.replaced
     for part in circuit.parts:
         for node in part.nodes:
             if "_open_" in node.lower():  # Multisim's name for a pin without a wire.

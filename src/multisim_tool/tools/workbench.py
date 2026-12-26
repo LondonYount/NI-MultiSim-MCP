@@ -331,7 +331,7 @@ class Workbench:
                            _moved_names(probes, nets), connectors=connectors)
         if nets:
             made["notes"].append(f"Outputs had only a number: {', '.join(f'{old} is now {new}' for old, new in nets.items())}.")
-        made["notes"][:0] = corrected
+        made["notes"][:0] = [*corrected, *circuit.replaced]
         if old := sum(1 for _ in read_design(source).iter("CiProbeExtComp")) if source.suffix.lower() == ".ms14" and not probes else 0:
             made["notes"].append(f"{old} probe(s) on the old sheet were not copied. Name their nets in `probes` to have them.")
         if texts := sheet_texts(source):
