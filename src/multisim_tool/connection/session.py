@@ -15,6 +15,8 @@ import pythoncom
 import pywintypes
 from win32com.client import VARIANT, gencache
 
+from .turns import PICTURE, turn
+
 OPENS = {".ms14", ".ms13", ".ms12", ".ms11", ".ms10", ".ms9", ".ms8", ".xml", ".png"}
 PICTURES = {".png": 0, ".jpg": 1, ".bmp": 2}
 SWEEPS = {"decade": 0, "octave": 1, "linear": 2}
@@ -90,10 +92,12 @@ class Session:
 
     def do_picture(self, path: str, overwrite: bool = False) -> str:
         file = _target(path, set(PICTURES), overwrite)
-        return self._circuit.GetCircuitImage(PICTURES[Path(file).suffix.lower()], file)
+        with turn(PICTURE):
+            return self._circuit.GetCircuitImage(PICTURES[Path(file).suffix.lower()], file)
 
     def do_snippet(self, path: str, zoom: float = 100.0, overwrite: bool = False) -> str:
-        return self._circuit.SaveDesignAsSnippet(_target(path, {".png"}, overwrite), zoom)
+        with turn(PICTURE):
+            return self._circuit.SaveDesignAsSnippet(_target(path, {".png"}, overwrite), zoom)
 
     # What is in the circuit
 

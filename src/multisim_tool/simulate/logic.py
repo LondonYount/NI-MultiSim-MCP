@@ -47,7 +47,7 @@ def with_logic_blocks(lines: Sequence[str]) -> list[str]:
     statements = list(_statements(lines))
     models = {words[1].lower(): (words[2].lower(), text) for text in statements if len(words := _head(text)) > 2 and words[0].lower() == ".model"}
     devices = {text: device for text in statements if text[0] in "aA" and (device := _device(text)) and models.get(device.model.lower(), ("",))[0] in MODELS}
-    if not devices and not any(_CLOCK_BLOCK in text.lower() for text in statements):
+    if not devices and not any(mark in text.lower() for text in statements for mark in (_CLOCK_BLOCK, _PROBE)):
         return list(lines)
     levels = _levels(statements)
     outside, level_at = {}, {}

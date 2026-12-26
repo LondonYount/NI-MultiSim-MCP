@@ -20,6 +20,7 @@ from ..netlist import Circuit
 from ..parts import Library, PartError, Sheet, Template, place, with_model, with_source, with_values
 from ..parts.logic import CHIP, POWER_PINS, is_logic, is_supply_name, output_pins, real_pin
 from ..parts.sections import LETTERS, gate, gates_of, pin_of_gate
+from ..parts.settings import SETTING_DEFAULTS, SETTINGS
 from ..parts.template import as_connector, simulation_pins
 from ..parts.values import DEFAULTS, short, size_text
 from .arrange import Placed, arrange_and_judge
@@ -525,11 +526,15 @@ GAIN_UNITS = {"voltage-controlled voltage": "V/V", "voltage-controlled current":
               "current-controlled voltage": "Ω", "current-controlled current": "A/A"}
 
 
+def _start_setting(kind: str) -> dict[str, float]:
+    return {SETTINGS[kind]: SETTING_DEFAULTS[kind]} if kind in SETTINGS else {}
+
+
 def value_text(part: Wanted) -> str:
     """The value as Multisim shows it, to know how much room it needs."""
     if part.number:
         return part.number
-    values = {**DEFAULTS.get(part.kind, {}), **part.values}
+    values = {**DEFAULTS.get(part.kind, {}), **_start_setting(part.kind), **part.values}
 
     def number(name: str) -> str:
         return short(float(values[name])).replace("u", "µ")
