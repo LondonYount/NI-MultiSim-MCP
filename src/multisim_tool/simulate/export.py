@@ -17,7 +17,7 @@ from pathlib import Path
 from ..connection import Multisim, MultisimError, MultisimLost, workspace
 from ..files import DesignFileError, read_design
 from ..netlist import Circuit, NetlistError, Part, Subcircuit, read_netlist, read_number, write_number
-from ..parts.settings import needs_settings, read_settings, set_block
+from ..parts.settings import ADJUSTABLE, changed_by_program, needs_settings, read_settings, set_block, with_states
 from ..parts.shown import shown_values, wrong_labels
 from ..parts.template import part_models, part_numbers, read_buses
 from .logic import LOGIC, with_logic_blocks
@@ -27,6 +27,7 @@ LOAD_SECONDS = 45  # Large designs need several seconds, more on a busy computer
 HUGE = 1e29  # Multisim puts 1e30 ohms across each capacitor.
 _HALF = re.compile(r"r1 1 3 (\S+)/2 pwres temp=27\n\.model pwres r\(tc1=0 tc2=0 tnom=27\)\nr2 3 2 (\S+)/2", re.I)
 _CAPACITOR = re.compile(r"r1 1 2 (\S+)\nc1 1 2 (\S+)(?:\s+ic=0)?", re.I)
+_CURRENT_OF = re.compile(r"(\bi\(\s*)([^()\s,]+)", re.I)
 _NO_DISTORTION = re.compile(r"\s+distof[12] 0 0(?=\s|$)", re.I)
 
 
@@ -56,10 +57,10 @@ def export_netlist(multisim: Multisim, design: str | Path) -> Circuit:
             settings = read_settings(file) if needs_settings(listing) else {}
         finally:
             multisim.ask("new")  # Let go of the copy.
-    circuit = replace(clean_listing(listing, source.stem, nets, parts), buses=read_buses(file))
+    circuit = replace(clean_listing(with_states(listing, settings), source.stem, nets, parts), buses=read_buses(file))
     circuit = replace(circuit, numbers=part_numbers(file) | _chip_numbers(circuit, part_models(file)))
     circuit = replace(circuit, sheet_notes=wrong_labels(circuit.parts, shown_values(file), circuit.sheet_names))
-    return _with_settings(circuit, settings)
+    return _with_settings(circuit, settings, changed_by_program(file))
 
 
 def _chip_numbers(circuit: Circuit, models: Mapping[str, tuple[str, str]]) -> dict[str, str]:
@@ -110,14 +111,19 @@ def read_connections(multisim: Multisim, design: str | Path) -> Connections:
     return Connections(part_numbers(file), {net: tuple(pins) for net, pins in nets.items()}, read_buses(file))
 
 
-def _with_settings(circuit: Circuit, settings: Mapping[str, tuple[float, ...]]) -> Circuit:
-    """Multisim's netlist leaves out how switches and potentiometers are set."""
-    if not settings:
-        return circuit
-    blocks = {f"{kind}{name}": setting for name, setting in settings.items() for kind in ("switch", "potentiometer")}
-    done = tuple(replace(block, text=set_block(block.text, blocks[block.name.lower()])) if block.name.lower() in blocks else block
-                 for block in circuit.subcircuits)
-    return replace(circuit, subcircuits=done)
+def _with_settings(circuit: Circuit, settings: Mapping[str, tuple[float, ...]], changing: Sequence[str]) -> Circuit:
+    """Multisim's netlist leaves out how adjustable parts are set."""
+    blocks = {f"{kind}{name}": setting for name, setting in settings.items() for kind in ADJUSTABLE}
+    done = tuple(
+        replace(block, text=set_block(block.text, blocks[its])) if (its := block.name.lower()) in blocks and not its.startswith("digital_source") else block
+        for block in circuit.subcircuits)
+    own = {f"{kind}{part.name[1:].lower()}": part.name[1:] for part in circuit.parts if part.kind == "X" for kind in ADJUSTABLE}
+    unknown = [own[its] for block in circuit.subcircuits if (its := block.name.lower()) in own and its not in blocks]
+    notes = [f"The setting of {', '.join(unknown)} could not be read from the file, so results that depend on it are wrong."] if unknown else []
+    names = {part.name[1:].lower() for part in circuit.parts if part.kind == "X"}
+    if moving := [name for name in changing if name.lower() in names]:
+        notes.append(f"Multisim changes {', '.join(moving)} by a program of its own while it runs. Here they stay as they start, so results that depend on them can differ.")
+    return replace(circuit, subcircuits=done, replaced=(*circuit.replaced, *notes))
 
 
 def _listing(multisim: Multisim, folder: Path) -> str:
@@ -183,6 +189,7 @@ def clean_listing(text: str, title: str, nets: Iterable[str], parts: Iterable[st
     merged = _without_chip_supplies(_without_helpers(circuit.parts))
     gone = {"0", *(node for part in circuit.parts for node in part.nodes)} - {node for part in merged for node in part.nodes if node != "0"}
     cleaned = tuple(_part(part, simple, empty, net_names, part_names) for part in merged)
+    cleaned = _with_new_names(cleaned, {old.name.lower(): new.name for old, new in zip(merged, cleaned) if old.name.lower() != new.name.lower()})
     used = {part.value.lower() for part in cleaned if part.kind == "X"}
     known = set(part_names.values())
     sheet_names = {part.name.lower(): part.name[1:] for part in cleaned if part.kind != "X" and part.name not in known and part.name[1:] in known}
@@ -255,6 +262,19 @@ def _without_chip_supplies(parts: Sequence[Part]) -> list[Part]:
     uses = Counter(node for part in joined for node in part.nodes)
     return [part for part in joined if not (part.kind == "V" and "dc" in part.value.lower().split() and "(" not in part.value
                                             and all(node == "0" or uses[node] == 1 for node in part.nodes))]
+
+
+def _with_new_names(parts: Sequence[Part], new: Mapping[str, str]) -> tuple[Part, ...]:
+    """Parts refer to each other: `i(vsense)` in a formula, the source that F and H look at, the inductors of K."""
+    def in_formula(found: re.Match[str]) -> str:
+        return found[1] + new.get(found[2].lower(), found[2])
+
+    def value(part: Part) -> str:
+        if part.kind in "FHK":
+            return " ".join(new.get(word.lower(), word) for word in part.value.split(" "))
+        return _CURRENT_OF.sub(in_formula, part.value) if part.kind in "BEG" else part.value
+
+    return tuple(replace(part, value=value(part)) for part in parts) if new else tuple(parts)
 
 
 def _part(

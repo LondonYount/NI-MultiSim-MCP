@@ -38,6 +38,13 @@ def print_page(page: Page, file: Path) -> Path:
     """Takes about 15 seconds. The page looks as if printed by hand from the Grapher."""
     printer = _pdf_printer()
     file.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        return _printed(page, file, printer)
+    except GrapherError:  # On a busy computer a window or the printer can take too long. A new Multisim starts afresh.
+        return _printed(page, file, printer)
+
+
+def _printed(page: Page, file: Path, printer: str) -> Path:
     problems: list[BaseException] = []
 
     def work() -> None:  # A thread of its own, because a thread can only change desktop before it has windows.

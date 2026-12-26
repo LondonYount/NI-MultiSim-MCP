@@ -162,15 +162,18 @@ def check_commands(text: str) -> None:
             raise NetlistError(f"The circuit holds a line that is not allowed in a netlist: '{line.strip()[:60]}'.")
 
 
+_CHIP_MODEL = re.compile(r"\.model\s+\S+\s+d_chip\b", re.I)
+
+
 def _whole_lines(text: str) -> Iterator[tuple[int, str]]:
     """Join `+` lines to the line they continue, and drop comments after `;`.
 
     The behaviour of a logic chip stands in quotes and keeps its lines. Anywhere else a quote mark means nothing.
     """
     held: tuple[int, str] | None = None
-    in_logic = False
+    in_block = False
     for number, raw in enumerate(text.splitlines(), 1):
-        if in_logic and held and held[1].lower().startswith(".model") and held[1].count('"') % 2:
+        if in_block and held and _CHIP_MODEL.match(held[1]) and held[1].count('"') % 2:
             if raw.lstrip().startswith("."):
                 raise NetlistError(f"Line {number}: {raw.split()[0]} is not supported.")
             held = (held[0], f"{held[1]}\n{raw}")
@@ -186,7 +189,7 @@ def _whole_lines(text: str) -> Iterator[tuple[int, str]]:
                 yield held
             held = (number, line)
             low = line.lower()
-            in_logic = low.startswith(".subckt logic_") or in_logic and not low.startswith(".ends")
+            in_block = low.startswith(".subckt") or in_block and not low.startswith(".ends")
     if held:
         yield held
 

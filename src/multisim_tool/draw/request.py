@@ -295,7 +295,9 @@ def _logic_block(part: Part, text: str, circuit: Circuit) -> Wanted:
         values = {key.lower(): read_number(value) for key, value in part.parameters.items()}
         return Wanted(part.name, CLOCK, {"1": part.nodes[0]}, values=values, outputs=("1",))
     drives = re.search(r"^a3 \[[^\]]*\] \[([^\]]*)\] drives", text, re.M)
-    outputs = tuple(pin.removeprefix("p") for pin in drives[1].split()) if drives else ()
+    its = [pin.removeprefix("p") for pin in drives[1].split()] if drives else []
+    its += re.findall(r"^x\d+ d\d+ p(\d+) ", text, re.M)  # Tri-state and open collector.
+    outputs = tuple(sorted(its, key=int))
     model = part.value.split()[0][len("logic_"):]
     first = model.split("__")[0].upper()
     if "__til" in model.lower():

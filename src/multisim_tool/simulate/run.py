@@ -13,6 +13,7 @@ from pathlib import Path
 from ..connection import Multisim, MultisimError, MultisimLost, workspace
 from ..netlist import Circuit, Part, check_commands, is_igbt, read_number, with_least_resistance
 from .analyses import Analysis, OperatingPoint, Transient
+from .joined import with_joined_chips
 from .result import Result, read_result
 
 # What to read from inside each kind of part at the operating point.
@@ -28,6 +29,7 @@ PROBLEM = re.compile(r"error|no such|singular|not found|fail|abort|too small|can
 IGNORED_TEMPERATURE = re.compile(r"^\.temp\s+(\S+).*$", re.I | re.M)  # Multisim skips this line without a word.
 OWN_TEMPERATURE = re.compile(r"^(\.options?\b.*?)\btemp\s*=\s*\S+", re.I | re.M)
 NOT_IN_COMMANDS = re.compile(r"[`<>|&;\"\\\s]")  # Signs that mean something else in a command.
+VOLTAGE = re.compile(r"(\bv\()([^()]+)", re.I)  # `v(a)` and `v(a,b)`.
 NOT_LOADED = "any circuits loaded"
 REMEMBERED, LARGE = 40, 200_000  # Results, and the most numbers in one of them.
 _recent: dict[tuple, Result] = {}
@@ -46,7 +48,7 @@ def simulate(
     seconds: float = 60.0,
 ) -> Result:
     _check_names(circuit, analysis)
-    commands = tuple(_with_safe_output(analysis, _safe_names(circuit)).commands)
+    commands = tuple(_with_safe_output(analysis, safe_names(circuit)).commands)
     inside = _inside(circuit) if isinstance(analysis, OperatingPoint) else []
     netlist_text, safe = prepared(circuit, temperature is None)
     same = (netlist_text, commands, tuple(inside), temperature)
@@ -118,14 +120,14 @@ def prepared(circuit: Circuit, own_temperature: bool = True) -> tuple[str, dict[
     A temperature in the netlist beats every later command, so leave it out when another one is wanted.
     """
     blocks = tuple(replace(block, text=with_least_resistance(block.text)) if is_igbt(block.name) else block for block in circuit.subcircuits)
-    circuit = replace(circuit, subcircuits=blocks)
-    safe = _safe_names(circuit)
+    circuit = with_joined_chips(replace(circuit, subcircuits=blocks))
+    safe = safe_names(circuit)
     text = IGNORED_TEMPERATURE.sub(r".options temp=\1", _renamed(circuit, safe).text)
     check_commands(text)
     return text if own_temperature else OWN_TEMPERATURE.sub(r"\1", text), safe
 
 
-def _safe_names(circuit: Circuit) -> dict[str, str]:
+def safe_names(circuit: Circuit) -> dict[str, str]:
     """The simulator misreads signs in net names, such as `V+`. Give those a plain name."""
     odd = dict.fromkeys(node.lower() for node in circuit.nodes if not re.fullmatch(r"\w+", node))
     return {name: f"odd_net_{number}" for number, name in enumerate(odd, 1)}
@@ -136,7 +138,7 @@ def _renamed(circuit: Circuit, safe: dict[str, str]) -> Circuit:
         return circuit
 
     def in_text(text: str) -> str:
-        return re.sub(r"(\bv\()([^(),]+)", lambda m: m[1] + safe.get(m[2].strip().lower(), m[2]), text, flags=re.I)
+        return VOLTAGE.sub(lambda m: m[1] + ",".join(safe.get(net.strip().lower(), net) for net in m[2].split(",")), text)
 
     parts = tuple(
         replace(part, nodes=tuple(safe.get(node.lower(), node) for node in part.nodes), value=in_text(part.value))

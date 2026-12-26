@@ -21,7 +21,7 @@ from ..draw.request import GROUND, Wanted, is_open, logic_pins
 from ..netlist import Circuit, Part
 from ..parts.logic import CLOCK, is_logic
 from ..simulate import (
-    AcSweep, Gain, OperatingPoint, Result, SimulationError, Transient, distortion, gain, last_periods, simulate, wave)
+    AcSweep, Gain, OperatingPoint, Result, SimulationError, Transient, distortion, gain, last_periods, simulate, simulate_loose, wave)
 from ..simulate.analyses import Analysis
 from ..simulate.measure import FAR_ABOVE
 from .closed_models import closed_mosfets
@@ -51,22 +51,25 @@ class Study:
     summary: Mapping[str, Any]
     results: Mapping[str, Result] = field(default_factory=dict)  # "dc", "ac", "transient".
     runs: Mapping[str, tuple[Circuit, Analysis]] = field(default_factory=dict)  # How "ac" and "transient" were made.
+    helped: tuple[str, ...] = ()  # What was added because nets had no path to ground.
 
 
-def measure(multisim: Multisim, circuit: Circuit, parts: Sequence[Wanted], output: str = "") -> Study:
+def measure(multisim: Multisim, circuit: Circuit, parts: Sequence[Wanted], output: str = "", loose: bool = False) -> Study:
     """`parts` are the parts of the circuit with the net at each named pin.
 
     `output` names the output net when it is known. Otherwise it is worked out.
+    With `loose`, nets without a path to ground do not stop it; `helped` and the notes tell what was added.
     """
     roles = _ending_at(find_roles(parts), output)
     circuit = renamed(circuit, roles.names)
     notes = [*circuit.warnings, *roles.notes]
     try:
-        bias = simulate(multisim, circuit, OperatingPoint())
+        bias, circuit, helped = simulate_loose(multisim, circuit, OperatingPoint()) if loose else (simulate(multisim, circuit, OperatingPoint()), circuit, [])
     except SimulationError:
         if not has_logic(parts) or roles.has_amplifier:
             raise
         return _without_bias(multisim, circuit, parts, roles, notes)
+    notes += helped
     closed = closed_mosfets(multisim, circuit, parts, bias)
     if hidden := [part.name for part in parts if part.kind in TRANSISTORS and part.name not in closed and _is_block(circuit, part.name)]:
         notes.append(f"gm and region are not available for {', '.join(hidden)}: the maker's model hides them.")
@@ -95,7 +98,7 @@ def measure(multisim: Multisim, circuit: Circuit, parts: Sequence[Wanted], outpu
             summary["waveforms"], more = _waves(moving, roles, rates, periods)
             notes += more
         if not roles.has_amplifier or not roles.paths and source_frequencies(parts):
-            return Study(circuit, roles, {**summary, "gain": {}, "notes": notes}, results, runs)
+            return Study(circuit, roles, {**summary, "gain": {}, "notes": notes}, results, runs, tuple(helped))
     signals = {path.source: path for path in roles.paths}
     hertz = source_frequencies(parts)
     gains: dict[str, dict[str, Any]] = {}
@@ -116,7 +119,7 @@ def measure(multisim: Multisim, circuit: Circuit, parts: Sequence[Wanted], outpu
             moving, span, periods = _settled(multisim, circuit, roles, hertz, periods)
             results["transient"], runs["transient"] = moving, (circuit, span)
         except SimulationError as error:  # DC and AC are still good.
-            return Study(circuit, roles, {**summary, "gain": gains, "notes": [*notes, f"No waveforms: {error}"]}, results, runs)
+            return Study(circuit, roles, {**summary, "gain": gains, "notes": [*notes, f"No waveforms: {error}"]}, results, runs, tuple(helped))
         summary["waveforms"], more = _waves(moving, roles, hertz, periods)
         notes += more
         for (name, found), path in zip(gains.items(), _measured(roles, gains)):
@@ -132,7 +135,7 @@ def measure(multisim: Multisim, circuit: Circuit, parts: Sequence[Wanted], outpu
     elif not has_logic(parts):
         notes.append("There is no signal source, so only DC was simulated. If this is an oscillator, use simulate_circuit with a transient; "
                      "it may need a line such as `.ic v(net)=0.1` in a netlist to start.")
-    return Study(circuit, roles, {**summary, "gain": gains, "notes": notes}, results, runs)
+    return Study(circuit, roles, {**summary, "gain": gains, "notes": notes}, results, runs, tuple(helped))
 
 
 def _without_bias(multisim: Multisim, circuit: Circuit, parts: Sequence[Wanted], roles: Roles, notes: Sequence[str]) -> Study:

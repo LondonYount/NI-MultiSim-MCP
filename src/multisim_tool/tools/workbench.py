@@ -41,7 +41,8 @@ from ..parts.kinds import FAMILIES, OPAMP_MODELS, OPAMP_ORDER, REAL_PARTS
 from ..parts.values import DEFAULTS, names
 from ..simulate import (
     AcSweep, DcSweep, Noise, OperatingPoint, Result, Sensitivity, SimulationError, TransferFunction, Transient,
-    decibels, export_netlist, read_connections, save, simulate, wave)
+    decibels, export_netlist, read_connections, save, simulate, simulate_loose, wave)
+from ..simulate.loose import tied
 from ..study.logic import has_logic
 from ..study.graph_page import ON_THE_GRAPHER, graph_page
 from ..study.measure import currents
@@ -564,7 +565,7 @@ class Workbench:
         loaded = self._load(circuit)
         targets = study_files(full_path(folder), loaded.title, overwrite) if folder else {}
         parts = self._parts(loaded)
-        study = measure(self._multisim, loaded, parts)
+        study = measure(self._multisim, loaded, parts, loose=True)
         answer = with_sheet_names(tidy_numbers({**study.summary, **({"clean_swing": swing} if (swing := clean_swing(self._multisim, study, parts)) else {})}), loaded)
         if targets:
             answer["files"] = save_study(study, targets, overwrite)
@@ -597,15 +598,19 @@ class Workbench:
         heat = vary.strip().lower() == TEMPERATURE
         name = TEMPERATURE if heat else next((part.name for part in named.parts if vary.strip().lower() in (part.name.lower(), named.on_sheet(part.name).lower())), vary)
 
+        helped: list[str] = []
+
         def at(value: float) -> Circuit:
             return replace(named, settings=(*named.settings, f".options temp={value!r}")) if heat else with_value(named, name, value)
 
         if not analysis:
-            result = table(name, points, lambda value: self._row(at(value), nets))
+            result = table(name, points, lambda value: self._row(at(value), nets, helped))
         else:
             def run(value: float) -> Result:
                 return simulate(self._multisim, at(value), chosen)
-            first = run(points[0])
+            first, _, helped = simulate_loose(self._multisim, at(points[0]), chosen)
+            if helped:
+                named = tied(named)  # All curves get the same help.
             ends = [f"V({net})" for net in roles.outputs if first.axis and f"V({net})" in first.traces]
             shown = [trace_name(first, net) for net in nets] or ends or list(interesting(first, roles, named.nodes))[:MOST_VALUES]
             if first.axis:
@@ -621,10 +626,11 @@ class Workbench:
             def page() -> Page:
                 return graph_page(named if heat else at(points[0]), chosen, first, roles, nets, title, _places(cursors), None, name, points)
             answer["files"] = [str(print_page(page(), target) if _is_pdf(target) else save(result, target, (), overwrite)) for target in targets]
-        return without_gaps(tidy_numbers({**answer, "warnings": list(loaded.warnings)}))
+        return without_gaps(tidy_numbers({**answer, "warnings": [*loaded.warnings, *dict.fromkeys(helped)]}))
 
-    def _row(self, circuit: Circuit, nets: Sequence[str]) -> dict[str, float | None]:
-        study = measure(self._multisim, circuit, self._parts(circuit))
+    def _row(self, circuit: Circuit, nets: Sequence[str], helped: list[str]) -> dict[str, float | None]:
+        study = measure(self._multisim, circuit, self._parts(circuit), loose=True)
+        helped += study.helped
         found: dict[str, float | None] = {}
         if study.summary["gain"]:
             its = signal_numbers(study)
@@ -650,9 +656,9 @@ class Workbench:
         loaded = self._load(circuit)
         roles = find_roles(self._parts(loaded))
         named = renamed(loaded, roles.names)
-        result = simulate(self._multisim, named, chosen, temperature)
+        result, named, helped = simulate_loose(self._multisim, named, chosen, temperature)
         shown = {name: result[name] for name in nets} or interesting(result, roles, named.nodes)
-        answer = {"analysis": analysis, "values": digest(result, shown), "warnings": list(loaded.warnings)}
+        answer = {"analysis": analysis, "values": digest(result, shown), "warnings": [*loaded.warnings, *helped]}
         if targets:
             def page() -> Page:
                 return graph_page(named, chosen, result, roles, nets, title, _places(cursors), temperature)

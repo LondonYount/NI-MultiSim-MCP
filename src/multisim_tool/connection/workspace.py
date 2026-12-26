@@ -34,5 +34,11 @@ def workspace() -> Iterator[str]:
 def remove_leftovers() -> None:
     """Folders of this tool that stayed behind when Windows or a program ended it."""
     for folder in Path(tempfile.gettempdir()).glob("multisim_*"):
-        if re.fullmatch(f"multisim_[{LETTERS}]{{14}}", folder.name) and folder.is_dir() and time.time() - folder.stat().st_mtime > OLD:
+        if not re.fullmatch(f"multisim_[{LETTERS}]{{14}}", folder.name):
+            continue
+        try:
+            is_old = folder.is_dir() and time.time() - folder.stat().st_mtime > OLD
+        except FileNotFoundError:  # Another session has just removed its own.
+            continue
+        if is_old:
             shutil.rmtree(folder, ignore_errors=True)
