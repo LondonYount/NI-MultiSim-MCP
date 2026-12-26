@@ -17,10 +17,11 @@ import win32print
 from ..connection import workspace
 from .page import Page
 from .window import (
-    PAUSE, START_SECONDS, GrapherError, Window, child, click, control, press, text_of, tick, write)
+    PAUSE, START_SECONDS, GrapherError, Window, child, children, click, control, press, text_of, tick, write)
 
 PDF_DRIVER = "microsoft print to pdf"
 PRINT_SECONDS, SIMULATION_SECONDS = 30.0, 60.0
+PRINT_TRIES = 3
 SMALLEST_PDF = 1000  # Bytes.
 
 # Places on the Grapher's menu bar (x) and in its menus (y), and control numbers of its windows. Read from Multisim 14.3.
@@ -153,21 +154,58 @@ def _set_cursors(window: Window, tools: int, menus: int, places: tuple[float, ..
 
 
 def _to_file(window: Window, menus: int, file: Path, printer: str) -> None:
+    """Now and then Multisim answers with a message box instead of a page. Then the same page is printed again."""
+    for left in reversed(range(PRINT_TRIES)):
+        # A new name in the same folder first: Windows would ask before it replaces a file.
+        fresh = file.with_name(f"{file.stem}.{time.time_ns()}.pdf")
+        try:
+            _ask_for_file(window, menus, fresh, printer)
+            complaint = _wait_for(window, fresh)
+            if not complaint:
+                fresh.replace(file)
+                return
+            _close_complaint(window)
+            if not left:
+                raise GrapherError(f"Multisim could not print the page: {complaint}")
+        finally:
+            fresh.unlink(missing_ok=True)
+
+
+def _ask_for_file(window: Window, menus: int, file: Path, printer: str) -> None:
     window.menu(menus, FILE, [PRINT])
     asked = window.titled("Print")
     _choose_printer(asked, printer)
     press(win32gui.GetDlgItem(asked, OK))
     name = window.titled("Save Print Output As", PRINT_SECONDS)
     time.sleep(10 * PAUSE)
-    # A new name in the same folder first: Windows would ask before it replaces a file.
-    fresh = file.with_name(f"{file.stem}.{time.time_ns()}.pdf")
+    write(child(name, lambda c: win32gui.GetDlgCtrlID(c) == FILE_NAME and win32gui.GetClassName(c) == "Edit", "file name"), str(file))
+    press(win32gui.GetDlgItem(name, OK))
+
+
+def _is_ok_button(handle: int) -> bool:
+    return win32gui.GetClassName(handle) == "Button" and text_of(handle).replace("&", "") == "OK"
+
+
+def _message_box(window: Window) -> int:
+    """Multisim's small window with a message and OK. The one that says "Printing..." has the same title, but only Cancel. 0 if there is none."""
+    return next((h for h in window.all() if win32gui.GetClassName(h) == "#32770" and win32gui.GetWindowText(h) == "Multisim"
+                 and any(map(_is_ok_button, children(h)))), 0)
+
+
+def _complaint(window: Window) -> str:
     try:
-        write(child(name, lambda c: win32gui.GetDlgCtrlID(c) == FILE_NAME and win32gui.GetClassName(c) == "Edit", "file name"), str(fresh))
-        press(win32gui.GetDlgItem(name, OK))
-        _wait_for(fresh)
-        fresh.replace(file)
-    finally:
-        fresh.unlink(missing_ok=True)
+        box = _message_box(window)
+        texts = [text_of(part) for part in children(box) if win32gui.GetClassName(part) == "Static"] if box else []
+        return " ".join(filter(None, texts)) or ("a message without text" if box else "")
+    except win32gui.error:
+        return ""  # Closed in the meantime.
+
+
+def _close_complaint(window: Window) -> None:
+    box = _message_box(window)
+    if box:
+        press(child(box, _is_ok_button, "OK"))
+        _gone(box)
 
 
 def _choose_printer(asked: int, printer: str) -> None:
@@ -184,12 +222,15 @@ def _choose_printer(asked: int, printer: str) -> None:
         raise GrapherError(f"The print window chose '{kind}' instead of the PDF printer. Nothing was printed.")
 
 
-def _wait_for(file: Path) -> None:
+def _wait_for(window: Window, file: Path) -> str:
+    """Until the file is complete. The text of a message box, if one appears instead."""
     limit, last = time.monotonic() + PRINT_SECONDS, -1
     while time.monotonic() < limit:
         size = file.stat().st_size if file.exists() else 0
         if size > SMALLEST_PDF and size == last and file.read_bytes().rstrip().endswith(b"%%EOF"):
-            return
+            return ""
+        if complaint := _complaint(window):
+            return complaint
         last = size
         time.sleep(3 * PAUSE)
     raise GrapherError("Multisim did not finish the PDF file.")

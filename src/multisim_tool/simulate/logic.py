@@ -20,7 +20,7 @@ from ..parts.logic import MODELS, outputs_of
 LOGIC = "logic_"  # Starts the name of every such block.
 CLOCK = "logic_clock"
 HALF = 2.5  # Volts. Multisim's own limit between low and high for 5 V logic.
-USUAL = (HALF, 0.0, 5.0)
+USUAL = ((HALF, HALF), 0.0, 5.0)
 OPEN_OHM = "1g"  # To ground at every input, because Multisim counts an open input as low.
 _CONVERTER = re.compile(r"(rcv|drv)__", re.I)
 _CLOCK_BLOCK = "digital_clock__"
@@ -84,7 +84,7 @@ def with_logic_blocks(lines: Sequence[str]) -> list[str]:
             model = models[device.model.lower()][1]
             known = [level_at[pin.lower()] for pin in device.pins if pin.lower() in level_at]
             level = _joined(known)
-            name = f"{LOGIC}{device.model}" + ("" if level == USUAL else f"_{level[2]:g}v".replace(".", "p"))
+            name = f"{LOGIC}{device.model}{_levels_name(level)}"
             blocks.setdefault(name.lower(), _block(name, device, model, level, {i: (its, special[its.lower()]) for i, its in drivers[device.model.lower()].items()}))
             done.append(" ".join(["x" + device.name[1:], *(outside.get(pin.lower(), pin) for i, pin in enumerate(device.pins) if i not in device.echoes), name]))
         elif text[0] in "xX" and (_CONVERTER.search(text.split()[-1]) or f" {_CLOCK_BLOCK}" in low):
@@ -174,28 +174,47 @@ def _device(text: str) -> _Device | None:
     return _Device(words[0], tuple(groups), tuple(grouped), words[-1])
 
 
-def _levels(statements: Iterable[str]) -> dict[str, tuple[float, float, float]]:
-    """Input limit, low and high output of every converter block."""
+Limit = tuple[float, float]  # An input is low below the first and high above the second. They only differ at a Schmitt trigger.
+Level = tuple[Limit, float, float]  # Input limit, low and high output.
+
+
+def _levels(statements: Iterable[str]) -> dict[str, tuple[Limit | None, float | None, float | None]]:
+    """The levels of every converter block, as far as it has them."""
     found = {}
     for text in statements:
         words = _head(text)
         if words[0].lower() != ".subckt" or not _CONVERTER.search(words[1]):
             continue
         given = {key.lower(): float(value) for key, value in re.findall(r"\b(in_low|in_high|out_low|out_high)\s*=\s*([\d.eE+-]+)", text, re.I)}
-        limit = (given["in_low"] + given["in_high"]) / 2 if {"in_low", "in_high"} <= given.keys() else None
-        found[words[1].lower()] = (limit, given.get("out_low"), given.get("out_high"))
+        found[words[1].lower()] = (_limit(given, re.search(r"\bschmitt\s*=\s*true\b", text, re.I) is not None), given.get("out_low"), given.get("out_high"))
     return found
 
 
-def _joined(levels: Sequence[tuple[float | None, float | None, float | None]]) -> tuple[float, float, float]:
+def _limit(given: Mapping[str, float], is_schmitt: bool) -> Limit | None:
+    if not {"in_low", "in_high"} <= given.keys():
+        return None
+    middle = (given["in_low"] + given["in_high"]) / 2
+    return (given["in_low"], given["in_high"]) if is_schmitt else (middle, middle)
+
+
+def _joined(levels: Sequence[tuple[Limit | None, float | None, float | None]]) -> Level:
     """A part between other logic parts has no converters, so it gets the usual levels."""
     limit, low, high = (next((level[i] for level in levels if level[i] is not None), None) for i in range(3))
     if high is None:
-        high = 2 * limit if limit is not None else USUAL[2]
-    return limit if limit is not None else high / 2, low if low is not None else USUAL[1], high
+        high = sum(limit) if limit is not None else USUAL[2]
+    return limit if limit is not None else (high / 2, high / 2), low if low is not None else USUAL[1], high
 
 
-def _level_at(pin: str, devices: Iterable[_Device], level_at: Mapping[str, tuple]) -> tuple[float, float, float]:
+def _levels_name(level: Level) -> str:
+    """The end of a block's name. Gates of one chip only share a block if all their levels are the same."""
+    if level == USUAL:
+        return ""
+    (below, above), low, high = level
+    limits = "" if below == above == high / 2 else f"_in{below:g}to{above:g}"
+    return f"_{high:g}v{limits}{f'_low{low:g}' if low else ''}".replace(".", "p").replace("-", "m")
+
+
+def _level_at(pin: str, devices: Iterable[_Device], level_at: Mapping[str, tuple]) -> Level:
     """The levels of the logic family that a digital net belongs to."""
     if pin.lower() in level_at:
         return _joined([level_at[pin.lower()]])
@@ -220,7 +239,7 @@ def _special_drivers(statements: Iterable[str]) -> dict[str, int]:
     return found
 
 
-def _block(name: str, device: _Device, model: str, level: tuple[float, float, float], drivers: Mapping[int, tuple[str, int]]) -> str:
+def _block(name: str, device: _Device, model: str, level: Level, drivers: Mapping[int, tuple[str, int]]) -> str:
     count = len(device.pins)
     first_out = count - outputs_of(model, count)
     limit, low, high = level
@@ -234,7 +253,7 @@ def _block(name: str, device: _Device, model: str, level: tuple[float, float, fl
     lines = [f".subckt {name} {' '.join(f'p{i}' for i in range(count) if i not in device.echoes)}", f"a1 {' '.join(inside)} {device.model}"]
     if inputs:
         lines += [f"a2 [{' '.join(f'p{i}' for i in inputs)}] [{' '.join(f'd{i}' for i in inputs)}] reads",
-                  f".model reads adc_bridge(in_low={limit:g} in_high={limit:g})",
+                  f".model reads adc_bridge(in_low={limit[0]:g} in_high={limit[1]:g}{' schmitt=true' if limit[0] != limit[1] else ''})",
                   *(f"r{i} p{i} 0 {OPEN_OHM}" for i in inputs)]
     lines += [f"x{i} d{i} p{i}{' 0' * (pins - 2)} {driver}" for i, (driver, pins) in sorted(drivers.items())]
     if outputs:

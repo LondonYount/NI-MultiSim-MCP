@@ -93,7 +93,8 @@ _ZERO = {
     "ac voltage": (17, 19, 21, 23), "ac current": (17, 19, 21, 23),
     "pulse voltage": (19, 21, 23, 25), "pulse current": (19, 21, 23, 25),
 }
-SHOWN_VALUE = 41
+SHOWN_VALUE, REPORTED_VALUE = 41, 42  # The second has the unit, and Multisim's parts report shows it.
+_UNITS = {"R": "\u03a9", "C": "F", "L": "H"}
 SIZES = {"width": "W", "length": "L", "drain_area": "AD", "source_area": "AS", "drain_perimeter": "PD",
          "source_perimeter": "PS", "drain_squares": "NRD", "source_squares": "NRS"}
 WITH_SIZE = {"nmos", "pmos", "nmos with body", "pmos with body"}
@@ -248,9 +249,15 @@ def _set_number(component: ET.Element, index: int, value: float) -> None:
         plain_numbers[index].set("Value", "1")
     # Resistors, capacitors and inductors repeat their value for display.
     if plain(component[0].get("LocalName", ""))[:1] in "RCL" and index == 1:
-        holder = component.findall("CiComponent/Attributes/Item")[SHOWN_VALUE].find("CiaCString")
-        if holder is not None:
-            holder.set("String", f"&ASC{short(value, 12)}")
+        attributes, name = component.findall("CiComponent/Attributes/Item"), plain(component[0].get("LocalName", ""))
+        for place, text in ((SHOWN_VALUE, f"&ASC{short(value, 12)}"), (REPORTED_VALUE, value_with_unit(name, value))):
+            holder = attributes[place].find("CiaCString") if place < len(attributes) else None
+            if holder is not None:
+                holder.set("String", text)
+
+
+def value_with_unit(name: str, value: float) -> str:
+    return encode(short(value, 12).replace("u", "\u00b5") + _UNITS[name[0]])
 
 
 def _set_text(component: ET.Element, text: str) -> None:

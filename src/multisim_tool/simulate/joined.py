@@ -20,7 +20,7 @@ from ..netlist import Circuit, Part, Subcircuit
 _READS = re.compile(r"^a2 \[([^\]]*)\] \[([^\]]*)\] reads$", re.M)
 _DRIVES = re.compile(r"^a3 \[([^\]]*)\] \[([^\]]*)\] drives$", re.M)
 _OTHER_DRIVER = re.compile(r"^x\d+ d\d+ (p\d+) ", re.M)  # Tri-state and open collector.
-_LIMIT = re.compile(r"^\.model reads adc_bridge\(in_low=(\S+) in_high=(\S+)\)$", re.M)
+_LIMIT = re.compile(r"^\.model reads adc_bridge\(in_low=(\S+) in_high=([^\s)]+)(?: schmitt=true)?\)$", re.M)
 _LEVELS = re.compile(r"^\.model drives dac_bridge\(out_low=(\S+) out_high=(\S+) out_undef=\S+\)$", re.M)
 
 
