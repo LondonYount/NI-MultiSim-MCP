@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import math
 import re
+import xml.etree.ElementTree as ET
 from collections import Counter
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import replace
@@ -27,6 +28,8 @@ from ..study import Study
 DIGITS = 4
 MOST_VALUES = 40  # In an answer. Files hold everything.
 
+_INSTRUMENT = re.compile(r"X[A-Z]{2}\d+")
+_KIND, _FIRST = 17, 5000  # The attribute that tells what an instrument is. Lower numbers are ladder parts, whose names also start with X.
 _SIZE_TEXT = re.compile(r"[WL]=[\d.]+[a-zA-Z]?")  # Written beside a MOSFET with every drawing.
 
 
@@ -37,6 +40,19 @@ def sheet_texts(file: Path) -> list[str]:
     texts = (item[0].get("Output", "").removeprefix("&ASC").strip() for item in Sheet(read_design(file)).objects
              if item.get("Class") == "CODTextComp" and len(item))
     return [text for text in texts if text and not _SIZE_TEXT.fullmatch(text)]
+
+
+def instruments_on(file: Path) -> list[str]:
+    """Names of the oscilloscopes, meters and other instruments, which Multisim's netlist report leaves out."""
+    if file.suffix.lower() != ".ms14":
+        return []
+    return [name for name, component in Sheet(read_design(file)).components().items() if _INSTRUMENT.fullmatch(name) and _kind_number(component) >= _FIRST]
+
+
+def _kind_number(component: ET.Element) -> int:
+    attributes = component.findall("CiComponent/Attributes/Item")
+    number = attributes[_KIND].find("CiaDOUBLE") if len(attributes) > _KIND else None
+    return 0 if number is None else int(float(number.get("Double", "0")))
 
 
 def named_connectors(file: Path, nets: Collection[str]) -> list[str]:

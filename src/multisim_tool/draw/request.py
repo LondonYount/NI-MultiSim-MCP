@@ -67,7 +67,20 @@ def from_netlist(circuit: Circuit) -> list[Wanted]:
 
 def sheet_parts(circuit: Circuit) -> list[Wanted]:
     """The same with the names of the sheet, for drawing it again. Measurements use the names of the netlist."""
+    check_shapes(circuit)
     return [replace(part, name=circuit.on_sheet(part.name)) for part in from_netlist(circuit)]
+
+
+def check_shapes(circuit: Circuit) -> None:
+    """A source with a shape that has no symbol here would silently be drawn as another source."""
+    for part in circuit.parts:
+        if part.kind not in "VI":
+            continue
+        value = part.value.lower()
+        if other := next((name for name in re.findall(r"([a-z]\w*)\s*\(", value) if name not in ("sin", "pulse", "pwl")), None):
+            raise RequestError(f"{part.name} is a source with the shape {other.upper()}, which cannot be drawn yet. Simulating it works.")
+        if its := re.findall(r"\b[a-z]\w*\s*=\s*\S+", re.sub(r"\{[^}]*\}", "", value)):
+            raise RequestError(f"{part.name} is a source with {its[0]}, which cannot be drawn yet. Simulating it works.")
 
 
 def _sensors(circuit: Circuit) -> dict[str, Part]:

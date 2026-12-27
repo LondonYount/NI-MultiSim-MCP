@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from ..connection import Multisim, MultisimLost, MultisimTimeout, workspace
-from ..draw import Drawing, RequestError, RouteError, Wanted, Wish, draw, from_netlist, sheet_parts, read_wishes
+from ..draw import Drawing, RequestError, RouteError, Wanted, Wish, check_shapes, draw, from_netlist, sheet_parts, read_wishes
 from ..design import CIRCUITS, DesignError, Draft, adjust, design, find, known_targets, numbers
 from ..design.draft import Check
 from ..design.real import threshold_and_k
@@ -48,12 +48,12 @@ from ..study.graph_page import ON_THE_GRAPHER, graph_page
 from ..study.measure import currents
 from ..study.report import write_excel
 from ..study.sweep import TEMPERATURE, curves, steps, table, with_value
-from ..study import Study, differences, find_roles, measure, renamed
+from ..study import Study, differences, find_roles, left_behind, measure, renamed, small_print
 from ..study.roles import source_frequencies
 from ..study.swing import clean_swing
 from ..draw.wishes import TURNED
 from .answers import (
-    MOST_VALUES, bias_of, by_pin, digest, interesting, layout_of, named_connectors, save_study, sheet_texts, shown_part, study_files,
+    MOST_VALUES, bias_of, by_pin, digest, instruments_on, interesting, layout_of, named_connectors, save_study, sheet_texts, shown_part, study_files,
     tidy_numbers, trace_name, with_sheet_names, without_gaps, write_text)
 from .same_values import unread_values, wrong_values
 from .parts_list import CONTROLLED, CONTROLLED_PINS, ENDLESS, is_endless, number, wanted
@@ -66,6 +66,7 @@ NETLISTS = {".cir", ".net", ".sp", ".txt"}
 YES_OR_NO = {"all_active", "not_clipped", "fully_on"}
 PASSIVE = {"resistor", "capacitor", "inductor", "dc voltage", "ac voltage"}
 MOST_MEASURED, MOST_CURVES = 25, 20  # Steps of a sweep.
+MOST_LOST = 6  # Differences to name in one note.
 IGBT_NOTE = "Multisim's IGBT model has series resistances too small for the simulator. They were raised to 1 mohm, which changes results by less than 1%."
 
 
@@ -284,8 +285,11 @@ class Workbench:
         circuit = read_netlist(netlist, REAL_PARTS)
         known = {model.name.lower() for model in circuit.models}
         is_complete = not any(part.kind in "QMDJ" and part.value.split()[0].lower() not in known for part in circuit.parts)
+        check_shapes(circuit)
         asked, nets, notes = _usual_names(from_netlist(circuit), buses, usual_names)
         original = renamed(circuit, nets) if is_complete else None
+        if original is None and (left := small_print(circuit)):  # With an original, the comparison finds these.
+            notes = [*notes, f"Not on the sheet, only in the netlist: {'; '.join(left)}."]
         made = self._built(asked, target, original, overwrite, title, comment, buses, one_rail_per_voltage, _moved_names(probes, nets),
                            connectors=_moved_names(connectors, nets))
         return self._looked_over(made, notes)
@@ -335,6 +339,9 @@ class Workbench:
         made["notes"][:0] = [*corrected, *circuit.replaced]
         if old := sum(1 for _ in read_design(source).iter("CiProbeExtComp")) if source.suffix.lower() == ".ms14" and not probes else 0:
             made["notes"].append(f"{old} probe(s) on the old sheet were not copied. Name their nets in `probes` to have them.")
+        drawn = {part.name.lower() for part in parts}
+        if gone := [name for name in instruments_on(source) if name.lower() not in drawn and not any(name in note for note in circuit.replaced)]:
+            made["notes"].append(f"Not on the new sheet: {', '.join(gone)}. This tool cannot draw these instruments.")
         if texts := sheet_texts(source):
             made["notes"].append(f"{len(texts)} free text(s) on the old sheet were not copied. Use `title` and `comment` for text on the new one.")
         return made
@@ -480,6 +487,9 @@ class Workbench:
                 wrong = differences(self._multisim, original, made, renamed=renamed, wiring=drawing.joined.of_circuit(original))
                 if wrong:
                     raise SimulationError("The drawing does not behave like the original, so it was not saved. " + " ".join(wrong[:5]))
+                if lost := left_behind(original, made, renamed):
+                    more = f" And {len(lost) - MOST_LOST} more." if len(lost) > MOST_LOST else ""
+                    notes.append(f"DC and AC agree, but this differs from the original and can matter in other analyses: {' '.join(lost[:MOST_LOST])}{more}")
             self._picture(draft, photo)
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(draft, target)

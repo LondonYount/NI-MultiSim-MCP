@@ -12,6 +12,7 @@ from types import MappingProxyType
 from ..connection import Multisim
 from ..netlist import Circuit, Part, read_number
 from ..simulate import AcSweep, OperatingPoint, Result, SimulationError, simulate
+from .complete import lost_texts
 
 Pin = tuple[str, int]
 DC_LIMIT, AC_LIMIT = 2e-3, 1e-2
@@ -67,6 +68,13 @@ def value_differences(first: Circuit, second: Circuit, renamed: Mapping[str, str
             if abs(mine - its) > 1e-4 * abs(mine):
                 found.append(f"{part.name} is {part.value} in one and {other.value} in the other.")
     return found
+
+
+def left_behind(first: Circuit, second: Circuit, renamed: Mapping[str, str] = MappingProxyType({})) -> list[str]:
+    """What equal voltages do not show, such as an initial condition or a temperature coefficient."""
+    others = _pins(second)
+    nets = {net.lower(): others[pin].lower() for pin, net in _pins(first, renamed).items() if pin in others}
+    return lost_texts(first, second, nets, renamed)
 
 
 def _name(part: Part) -> str:

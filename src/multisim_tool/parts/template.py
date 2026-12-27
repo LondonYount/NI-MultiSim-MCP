@@ -255,13 +255,18 @@ def _real_numbers(pieces: list[ET.Element], first: int, circuit: str) -> None:
 
 def _share_model(sheet: Sheet, records: list[ET.Element]) -> list[ET.Element]:
     """Parts with the same model use one copy of it."""
-    there = {item[0].get("LocalName"): item.get("CiID", "") for item in reversed(sheet.records) if item.get("Class") == "CiModel"}
-    shared = {record.get("CiID"): there[name] for record in records if record.get("Class") == "CiModel" and (name := record[0].get("LocalName")) in there}
+    there = {_model_key(item): item.get("CiID", "") for item in reversed(sheet.records) if item.get("Class") == "CiModel"}
+    shared = {record.get("CiID"): there[key] for record in records if record.get("Class") == "CiModel" and (key := _model_key(record)) in there}
     kept = [record for record in records if record.get("CiID") not in shared]
     for record in kept:
         if record[0].get("Model") in shared:
             record[0].set("Model", shared[record[0].get("Model")])
     return kept
+
+
+def _model_key(record: ET.Element) -> tuple[str, ...]:
+    """Its name and its complete text. Two parts can have different models of the same name, and Multisim numbers those itself."""
+    return record[0].get("LocalName", ""), *(" ".join(text.get("String", "").split()) for text in record.iter("CiaCString"))
 
 
 def _pins(symbol: ET.Element) -> dict[str, tuple[float, float]]:
