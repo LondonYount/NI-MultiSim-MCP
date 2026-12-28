@@ -18,7 +18,7 @@ from .digital import Digital, with_digital
 from .logic_words import tell_logic
 from .network import Device, Network, terminals
 
-VT = 0.02585  # Thermal voltage at 27 degrees.
+VT = 0.025865  # Thermal voltage at 27 degrees.
 QUIET = 1e-7  # Of the input: no signal arrives here.
 FAINT = 1e-3  # Of the input: too little to work out a gm from.
 SHORT = 1.0  # Ohm to ground: a rail for signals.

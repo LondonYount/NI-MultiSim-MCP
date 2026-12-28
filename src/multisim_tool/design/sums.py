@@ -61,6 +61,8 @@ def engineering(value: float, unit: str = "") -> str:
     """4700 -> 4.7k, with three or four digits."""
     if value == 0 or not math.isfinite(value):
         return f"{value:g} {unit}".strip()
+    if re.match(r"\w+\^", unit):  # A prefix would be squared with the unit: 1 Mohm^2 is 1e12 ohm^2.
+        return f"{value:.4g} {unit}"
     power = min(max(math.floor(math.log10(abs(value)) / 3 + 1e-9) * 3, -12), 9)
     if unit in ("V/V", "%"):
         power = 0

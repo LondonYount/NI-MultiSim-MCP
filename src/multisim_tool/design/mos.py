@@ -10,7 +10,7 @@ import math
 
 from ..draw.request import GROUND
 from .bjt import SPARE, _ma
-from .draft import Draft, NotPossible
+from .draft import EXAMPLES, Draft, NotPossible
 from .sums import parallel
 
 CURRENTS = (1e-3, 2e-3, 3e-3, 5e-3, 10e-3, 0.7e-3, 0.5e-3, 0.3e-3, 0.2e-3, 0.1e-3, 50e-6, 20e-6)
@@ -30,7 +30,7 @@ def _start(d: Draft, gain: float, load: float | None, signal: bool = True, suppl
         d.note(f"Threshold and k are typical textbook values, not those of a {number}. Give `threshold` and `k` from its data sheet for a better start.")
     model = None if number else _textbook(kind, wants["vt"], wants["k"])
     if not number:
-        d.note(f"{model[0]} is a textbook transistor. Give `part`, such as 2N7000, for a real one.")
+        d.note(f"{model[0]} is a textbook transistor. Give `part`, such as {EXAMPLES[kind]}, for a real one.")
     return {**wants, "number": number, "model": model, "gain": gain}
 
 

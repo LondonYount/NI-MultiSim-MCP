@@ -21,7 +21,7 @@ TOPICS = (
         "A capacitor blocks DC and passes high frequencies; an inductor does the opposite. Capacitor current runs 90 degrees "
         "ahead of its voltage, inductor current 90 degrees behind.",
         equations("w = 2*pi*f", "XC = 1/(w*C); size of a capacitor's impedance 1/(jwC)", "XL = w*L; size of an inductor's impedance jwL"),
-        symbols("w: angular frequency in rad/s | Hz", "f: frequency | Hz", "C: capacitance | F", "L: inductance | H",
+        symbols("w: angular frequency | rad/s", "f: frequency | Hz", "C: capacitance | F", "L: inductance | H",
                 "XC: size of the capacitor's impedance | ohm", "XL: size of the inductor's impedance | ohm"),
         leaves_out="Real capacitors and inductors also have some series resistance.",
         mistakes=("w is in rad/s and f in Hz: they differ by 2*pi.",), see=("complex numbers", "first-order filters")),

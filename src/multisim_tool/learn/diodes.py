@@ -25,7 +25,7 @@ TOPICS = (
         equations("ID = IS*(exp(VD/(n*VT)) - 1)", "rd = n*VT/ID; slope at the bias point, for small signals"),
         symbols("ID: diode current | A", "IS: saturation current | A", "VD: diode voltage | V", "n: emission coefficient, 1 to 2 | | 1", VT, "rd: small-signal resistance | ohm"),
         leaves_out="The resistance of the diode itself, and breakdown in reverse.",
-        mistakes=("The thermal voltage is 25 mV at 17 degrees and 25.85 mV at 27, which Multisim uses. The exponential makes that visible.",)),
+        mistakes=("The thermal voltage is 25 mV at 17 degrees and 25.87 mV at 27, which Multisim uses. The exponential makes that visible.",)),
     Topic(
         "small-signal diode", "dynamic resistance rd small signal ac attenuator",
         "Around its bias current a diode acts like a resistor. First find the DC current with all AC sources at zero, then replace the diode by rd and "

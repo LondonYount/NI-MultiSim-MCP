@@ -4,7 +4,7 @@
 
 """MultiSim MCP: build, simulate, tune and understand NI Multisim circuits."""
 
-__version__ = "1.0.6"
+__version__ = "1.0.7"
 __author__ = "London Yount"
 __license__ = "Apache-2.0"
 __url__ = "https://github.com/LondonYount/NI-MultiSim-MCP"

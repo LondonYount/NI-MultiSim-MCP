@@ -15,12 +15,13 @@ from typing import Any
 
 from ..draw.request import GROUND, Wanted
 from ..netlist import read_number
+from ..parts.kinds import REAL_PARTS
 from .sums import engineering, filled_in, standard, work_out
 
 VALUE_OF = {"resistor": ("resistance", "ohm", "E24"), "capacitor": ("capacitance", "F", "E12"),
             "inductor": ("inductance", "H", "E12")}
 _LETTER = {"R": "resistor", "C": "capacitor", "L": "inductor"}
-_UNITS = re.compile(r"(volts?|amps?|ohms?|hz|v/v|x|%|v|a|f|h|Ω|Ω)$", re.I)
+_UNITS = re.compile(r"(rad\/s|volts?|amps?|ohms?|hz|v/v|x|%|v|a|f|h|Ω|Ω)$", re.I)
 
 
 class DesignError(ValueError):
@@ -178,6 +179,16 @@ class Draft:
             self.__dict__.update(attempt.__dict__)
             return option
         raise reason or NotPossible("There is no option left to try.")
+
+
+EXAMPLES = {"npn": "2N3904", "pnp": "2N3906", "nmos": "2N7000", "pmos": "IRF9510"}
+
+
+def check_type(number: str, kind: str) -> None:
+    """A PNP does not work in the place of an NPN, nor a MOSFET in that of a bipolar transistor. Unknown numbers pass: the library finds out."""
+    if kind in EXAMPLES and REAL_PARTS.get(number.strip().upper(), kind) != kind:
+        raise DesignError(f"The {number} is not {'an' if kind[0] == 'n' else 'a'} {kind.upper()} transistor, which this circuit needs. "
+                          f"Give one that is, such as {EXAMPLES[kind]}, or change `type` if the circuit has that target.")
 
 
 def quantity(value: Any, what: str) -> float:

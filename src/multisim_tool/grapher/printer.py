@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import re
 import threading
 import time
 from pathlib import Path
@@ -162,6 +163,7 @@ def _to_file(window: Window, menus: int, file: Path, printer: str) -> None:
             _ask_for_file(window, menus, fresh, printer)
             complaint = _wait_for(window, fresh)
             if not complaint:
+                fresh.write_bytes(without_author(fresh.read_bytes()))
                 fresh.replace(file)
                 return
             _close_complaint(window)
@@ -169,6 +171,11 @@ def _to_file(window: Window, menus: int, file: Path, printer: str) -> None:
                 raise GrapherError(f"Multisim could not print the page: {complaint}")
         finally:
             fresh.unlink(missing_ok=True)
+
+
+def without_author(pdf: bytes) -> bytes:
+    """Windows writes the full name of its user into the file. The length stays, because a PDF file counts its bytes."""
+    return re.sub(rb"/Author\s*\((?:\\.|[^\\)])*\)", lambda found: b"/Author ()".ljust(len(found[0])), pdf, flags=re.S)
 
 
 def _ask_for_file(window: Window, menus: int, file: Path, printer: str) -> None:

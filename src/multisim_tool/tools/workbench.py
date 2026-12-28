@@ -21,7 +21,7 @@ from typing import Any
 from ..connection import Multisim, MultisimLost, MultisimTimeout, workspace
 from ..draw import Drawing, RequestError, RouteError, Wanted, Wish, check_shapes, draw, from_netlist, sheet_parts, read_wishes
 from ..design import CIRCUITS, DesignError, Draft, adjust, design, find, known_targets, numbers
-from ..design.draft import Check
+from ..design.draft import Check, check_type
 from ..design.real import threshold_and_k
 from ..design.sums import engineering
 from ..design.verify import all_active, judge, rectified, signal_numbers
@@ -438,6 +438,7 @@ class Workbench:
         if not number or not {"threshold", "k"} <= set(known_targets(find(circuit))) or targets.get("threshold") or targets.get("k"):
             return targets, ""
         kind = str(targets.get("type") or design(circuit).assumed.get("type", "nmos")).strip().lower()
+        check_type(number, kind)
         volts, k = threshold_and_k(self._library, kind, number)
         return {**targets, "threshold": volts, "k": k}, (
             f"Measured on the {number} in Multisim: threshold {volts:.3g} V and k = {k:.3g} A/V^2. A real one of the same type may differ a lot.")

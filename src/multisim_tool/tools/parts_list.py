@@ -73,13 +73,22 @@ def _own_model(name: str, kind: str, part: Mapping[str, Any]) -> tuple[str, dict
     return f"{label}_{short if len(short) <= LONGEST_MODEL_NAME else f'{zlib.crc32(text.encode()):08X}'}", {**values, **extra}
 
 
+# IEC 60062: the letter stands where the decimal point would be, so 4M7 is 4.7 million and 4m7 is 4.7 thousandths.
+_CODED = {"R": 1.0, "F": 1.0, "k": 1e3, "K": 1e3, "M": 1e6, "G": 1e9, "T": 1e12, "m": 1e-3, "u": 1e-6, "µ": 1e-6, "μ": 1e-6, "n": 1e-9, "p": 1e-12}
+_LETTER_AS_POINT = re.compile(rf"([-+]?\d+)([{''.join(_CODED)}])(\d+)\s*(?:Ω|[oO]hms?|F|H)?")
+
+
 def number(value: Any, what: str) -> float:
     """People write 1M for a million, unlike SPICE."""
     if isinstance(value, (int, float)) and not isinstance(value, bool):
         return float(value)
     text = str(value).strip()
-    if mega := re.fullmatch(r"([-+]?[\d.]+)\s*M(?!eg|il)\w*Ω?", text):
+    if coded := _LETTER_AS_POINT.fullmatch(text):
+        return float(f"{coded[1]}.{coded[3]}") * _CODED[coded[2]]
+    if mega := re.fullmatch(r"([-+]?[\d.]+)\s*M(?!eg|il)[^\W\d]*Ω?", text):
         return float(mega[1]) * 1e6
+    if farad := re.fullmatch(r"([-+]?[\d.]+)\s*F", text):  # In SPICE this would be femto.
+        return float(farad[1])
     try:
         return read_number(text.replace(" ", ""))
     except ValueError:

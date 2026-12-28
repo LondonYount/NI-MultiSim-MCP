@@ -11,7 +11,7 @@ from collections.abc import Callable, Mapping
 from typing import Any
 
 from . import biasing, bjt, diodes, filters, mos, opamps, oscillators, passive, testbeds
-from .draft import VALUE_OF, DesignError, Draft, quantity
+from .draft import VALUE_OF, DesignError, Draft, check_type, quantity
 
 CIRCUITS: dict[str, Callable[[Draft], None]] = {
     "rc low pass": passive.rc_low_pass, "rc high pass": passive.rc_high_pass, "rc band pass": passive.rc_band_pass,
@@ -134,6 +134,8 @@ def design(name: str, targets: Mapping[str, Any] | None = None, values: Mapping[
         raise DesignError(f"A {official} has no target '{unknown[0]}'. It has: {', '.join(known)}.")
     draft = Draft(targets, fixed)
     CIRCUITS[official](draft)
+    for part in draft.parts.values():
+        check_type(part.number, part.kind)
     if unknown := [part for part in fixed if part not in draft.parts]:
         raise DesignError(f"There is no part '{unknown[0]}' in this circuit. Parts: {', '.join(draft.parts)}.")
     for part, value in fixed.items():  # A recipe may set a part without asking about it.
