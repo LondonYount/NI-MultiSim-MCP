@@ -30,6 +30,7 @@ from .oscillation import oscillation
 from .roles import SignalPath, Roles, find_roles, renamed, source_frequencies
 
 SWEEP = AcSweep(1.0, 1e9, 20)
+SLOW_SWEEP = AcSweep(1e-5, 1e9, 20)  # For gains that still rise at 1 Hz, such as an integrator.
 NARROW = 2.0  # A band this narrow gets a finer sweep.
 PERIODS, MOST_PERIODS = 5, 60
 STEPS = 1000  # In the shortest period.
@@ -106,11 +107,13 @@ def measure(multisim: Multisim, circuit: Circuit, parts: Sequence[Wanted], outpu
         notes.append("No AC sweep: a diode circuit without an amplifier has no useful small-signal gain.")
     elif signals:
         for path in roles.paths:
-            sweep, found = _small_signal(multisim, circuit, path, hertz, _may_resonate(parts, hertz))
+            sweep, found, asked = _small_signal(multisim, circuit, path, hertz, _may_resonate(parts, hertz))
+            if end := found.pop("still_rises_at_hz", None):
+                notes.append(f"{path.end}: the gain still rises at {end:.3g} Hz, where the sweep ends, so the band has no -3 dB limits to give.")
             if far := found.get("resonance_at_hz"):
                 notes.append(f"{path.end}: the op-amps resonate at {far / 1e6:.3g} MHz, where the gain is higher than in the band given here.")
             results.setdefault("ac", sweep)
-            runs.setdefault("ac", (only_signal(circuit, path.source), SWEEP))
+            runs.setdefault("ac", (only_signal(circuit, path.source), asked))
             gains[f"{path.end} / {path.start}" if len(signals) == len({p.start for p in signals.values()})
                   else f"{path.end} / {path.source}"] = found
     if signals and hertz:
@@ -279,12 +282,15 @@ def _may_resonate(parts: Sequence[Wanted], hertz: Sequence[float]) -> bool:
 
 def _small_signal(
     multisim: Multisim, circuit: Circuit, path: SignalPath, hertz: Sequence[float], may_resonate: bool = False
-) -> tuple[Result, dict[str, Any]]:
+) -> tuple[Result, dict[str, Any], AcSweep]:
     """One source at a time, so every gain belongs to one input."""
     driven = only_signal(circuit, path.source)
-    sweep = simulate(multisim, driven, SWEEP)
-    drive = [1.0 + 0j] * len(sweep.points)  # The source gives exactly 1 V.
-    whole = gain(sweep.points, sweep[f"V({path.end})"], drive, may_resonate)
+    for asked in (SWEEP, SLOW_SWEEP):
+        sweep = simulate(multisim, driven, asked)
+        drive = [1.0 + 0j] * len(sweep.points)  # The source gives exactly 1 V.
+        whole = gain(sweep.points, sweep[f"V({path.end})"], drive, may_resonate)
+        if whole.goes_on != "below":
+            break
     if whole.low_edge and whole.high_edge and whole.high_edge < NARROW * whole.low_edge:
         whole = _narrow_band(multisim, driven, path, whole.peak_frequency)
     spot = min(max(hertz[0] if hertz else whole.peak_frequency, SWEEP.start), SWEEP.stop / 2)
@@ -301,11 +307,13 @@ def _small_signal(
         "input_ohm": 1 / into if into > 1e-12 else None,
         "output_ohm": abs(outside[f"V({path.end})"][0]),
     }
+    if whole.goes_on:
+        found["still_rises_at_hz"] = whole.peak_frequency
     if whole.far_peak:
         found["resonance_at_hz"] = whole.far_peak  # Outside the band of the circuit.
     if path.load:
         found["output_ohm_without"] = path.load
-    return sweep, found
+    return sweep, found, asked
 
 
 def _narrow_band(multisim: Multisim, driven: Circuit, path: SignalPath, middle: float) -> Gain:

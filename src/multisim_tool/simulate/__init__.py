@@ -9,11 +9,11 @@ from .export import export_netlist, read_connections
 from .loose import simulate_loose
 from .measure import Distortion, Gain, Wave, decibels, distortion, edges, gain, last_periods, wave
 from .result import Result
-from .run import SimulationError, prepared, simulate
+from .run import SimulationError, prepared, simulate, with_line
 from .save import save
 
 __all__ = [
     "AcSweep", "DcSweep", "Distortion", "Gain", "Noise", "OperatingPoint", "Result",
     "Sensitivity", "SimulationError", "TransferFunction", "Transient", "Wave",
-    "decibels", "distortion", "edges", "export_netlist", "gain", "last_periods", "prepared", "read_connections", "save", "simulate", "simulate_loose", "wave",
+    "decibels", "distortion", "edges", "export_netlist", "gain", "last_periods", "prepared", "read_connections", "save", "simulate", "simulate_loose", "wave", "with_line",
 ]

@@ -51,7 +51,11 @@ def simulate(
     commands = tuple(_with_safe_output(analysis, safe_names(circuit)).commands)
     inside = _inside(circuit) if isinstance(analysis, OperatingPoint) else []
     netlist_text, safe = prepared(circuit, temperature is None)
-    same = (netlist_text, commands, tuple(inside), temperature)
+    if temperature is not None:
+        netlist_text = with_line(netlist_text, f".options temp={temperature!r}")
+    if not isinstance(analysis, OperatingPoint):
+        netlist_text, commands = with_line(netlist_text, f".{commands[-1]}"), ("run",)
+    same = (netlist_text, commands, tuple(inside))
     if same in _recent:
         return _with_our_names(_recent[same], circuit, safe)
     with workspace() as folder:
@@ -60,7 +64,6 @@ def simulate(
         lines = [f'source "{netlist.as_posix()}"', "set filetype=ascii"]
         # Plots are numbered over the whole session, so start from none.
         lines.insert(0, "destroy all")
-        lines += [f"set temp={temperature!r}"] if temperature is not None else []
         lines += [f"save all {' '.join(inside)}"] if inside else []
         lines += [*commands, f'write "{raw.as_posix()}" all']
         script.write_text("\n".join(lines) + "\n", "utf-8")
@@ -127,9 +130,20 @@ def prepared(circuit: Circuit, own_temperature: bool = True) -> tuple[str, dict[
     return text if own_temperature else OWN_TEMPERATURE.sub(r"\1", text), safe
 
 
+def with_line(netlist: str, line: str) -> str:
+    """Add a line before the end.
+
+    An analysis belongs there, followed by `run`: typed as a command, it silently ignores the temperature and most other options.
+    """
+    body, _, end = netlist.rstrip().rpartition("\n")
+    if end.strip().lower() != ".end":
+        raise ValueError("The netlist has no .end line.")
+    return f"{body}\n{line}\n{end}\n"
+
+
 def safe_names(circuit: Circuit) -> dict[str, str]:
-    """The simulator misreads signs in net names, such as `V+`. Give those a plain name."""
-    odd = dict.fromkeys(node.lower() for node in circuit.nodes if not re.fullmatch(r"\w+", node))
+    """The simulator misreads signs and letters outside ASCII in net names, such as `V+` and `α`. Give those a plain name."""
+    odd = dict.fromkeys(node.lower() for node in circuit.nodes if not re.fullmatch(r"\w+", node, re.ASCII))
     return {name: f"odd_net_{number}" for number, name in enumerate(odd, 1)}
 
 

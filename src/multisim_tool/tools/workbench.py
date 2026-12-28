@@ -27,7 +27,7 @@ from ..design.sums import engineering
 from ..design.verify import all_active, judge, rectified, signal_numbers
 from ..draw.supplies import join_loose_supplies
 from ..draw.conventions import name_parts, net_names, with_net_names
-from ..draw.build import by_gate, find_rails, is_package, name_numbers, with_pin_names
+from ..draw.build import by_gate, find_rails, is_package, moved_rails, name_numbers, with_pin_names
 from ..grapher import Page, print_page
 from ..insight import View, add_and_tune, answer, ceiling, findings, hand_math, is_worse, look, misfit, read_targets, suggestion, tell, transfer, tune, wiring, with_settings
 from ..netlist import Circuit, NetlistError, read_netlist, read_number
@@ -53,7 +53,7 @@ from ..study.roles import source_frequencies
 from ..study.swing import clean_swing
 from ..draw.wishes import TURNED
 from .answers import (
-    MOST_VALUES, bias_of, by_pin, digest, instruments_on, interesting, layout_of, named_connectors, save_study, sheet_texts, shown_part, study_files,
+    MOST_VALUES, bias_of, by_pin, digest, instruments_on, interesting, layout_of, named_connectors, save_study, sheet_texts, shown_part, silent_ac, study_files,
     tidy_numbers, trace_name, with_sheet_names, without_gaps, write_text)
 from .same_values import unread_values, wrong_values
 from .parts_list import CONTROLLED, CONTROLLED_PINS, ENDLESS, is_endless, number, wanted
@@ -223,7 +223,10 @@ class Workbench:
         if done and not done.is_met:
             result["advice"] = [done.clips.get(check.what) or suggestion(view, check) for check in checks if judge(check, now)["ok"] is False]
         if target and final != original:
-            result |= self._built(sheet_parts(final), target, final, overwrite)
+            rails = moved_rails(sheet_parts(original), sheet_parts(final))
+            final = renamed(final, rails)
+            made = self._built(sheet_parts(final), target, final, overwrite)
+            result |= {**made, "notes": [*made["notes"], *(f"The rail {old} is now called {new}." for old, new in rails.items())]}
         elif target:
             result["notes"] = ["Nothing had to change, so no file was written."]
         return with_sheet_names(tidy_numbers(result), original)
@@ -636,7 +639,7 @@ class Workbench:
             def page() -> Page:
                 return graph_page(named if heat else at(points[0]), chosen, first, roles, nets, title, _places(cursors), None, name, points)
             answer["files"] = [str(print_page(page(), target) if _is_pdf(target) else save(result, target, (), overwrite)) for target in targets]
-        return without_gaps(tidy_numbers({**answer, "warnings": [*loaded.warnings, *dict.fromkeys(helped)]}))
+        return without_gaps(tidy_numbers({**answer, "warnings": [*loaded.warnings, *dict.fromkeys(helped), *silent_ac(result)]}))
 
     def _row(self, circuit: Circuit, nets: Sequence[str], helped: list[str]) -> dict[str, float | None]:
         study = measure(self._multisim, circuit, self._parts(circuit), loose=True)
@@ -668,7 +671,7 @@ class Workbench:
         named = renamed(loaded, roles.names)
         result, named, helped = simulate_loose(self._multisim, named, chosen, temperature)
         shown = {name: result[name] for name in nets} or interesting(result, roles, named.nodes)
-        answer = {"analysis": analysis, "values": digest(result, shown), "warnings": [*loaded.warnings, *helped]}
+        answer = {"analysis": analysis, "values": digest(result, shown), "warnings": [*loaded.warnings, *helped, *silent_ac(result)]}
         if targets:
             def page() -> Page:
                 return graph_page(named, chosen, result, roles, nets, title, _places(cursors), temperature)

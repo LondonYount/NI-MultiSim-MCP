@@ -149,8 +149,15 @@ def interesting(result: Result, roles: Any, nodes: Sequence[str]) -> dict[str, S
     if result.axis:
         wanted_nets = [f"V({net})" for net in dict.fromkeys([*roles.inputs, *roles.outputs])]
         found = {name: result.traces[name] for name in wanted_nets if name in result.traces}
-        return found or {name: trace for name, trace in result.traces.items() if name.startswith("V(")}
+        # Noise has no voltages of nets, only its own results.
+        return found or {name: trace for name, trace in result.traces.items() if name.startswith("V(")} or dict(result.traces)
     return {name: trace for name, trace in result.traces.items() if "#" not in name}
+
+
+def silent_ac(result: Result) -> list[str]:
+    """Zeros everywhere look like a result."""
+    is_silent = result.axis == "frequency" and all(isinstance(value, complex) and value == 0 for trace in result.traces.values() for value in trace)
+    return ["No source has an AC size, so every result is 0. Give the input source one, such as `V1 in 0 ac 1`."] if is_silent else []
 
 
 def trace_name(result: Result, net: str) -> str:

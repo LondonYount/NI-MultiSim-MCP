@@ -69,7 +69,8 @@ def _own_model(name: str, kind: str, part: Mapping[str, Any]) -> tuple[str, dict
         extra = {"IS": USUAL_IS}  # Without it VBE would be near 0.8 V instead of the 0.7 V of every hand calculation.
     text = "_".join(f"{key}{value:.4g}" for key, value in values.items())  # Equal data, equal name.
     short = re.sub(r"\W", "", text.replace(".", "p").replace("-", "m"))
-    return f"{kind.upper()}_{short if len(short) <= LONGEST_MODEL_NAME else f'{zlib.crc32(text.encode()):08X}'}", {**values, **extra}
+    label = re.sub(r"\W", "_", kind.upper())
+    return f"{label}_{short if len(short) <= LONGEST_MODEL_NAME else f'{zlib.crc32(text.encode()):08X}'}", {**values, **extra}
 
 
 def number(value: Any, what: str) -> float:

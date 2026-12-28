@@ -614,6 +614,34 @@ def _template(library: Library, part: Wanted) -> Template:
     return template
 
 
+def _rail_name(level: float) -> str:
+    return f"{'+' if level > 0 else '-'}{short(abs(level))}V" if level else "0V"
+
+
+def moved_rails(before: Sequence[Wanted], after: Sequence[Wanted]) -> dict[str, str]:
+    """New names for the rails that are called by a voltage they no longer have."""
+    old, now = _levels(before), _levels(after)
+    taken = {net.lower() for part in after for net in part.nets.values()} | {part.name.lower() for part in after}
+    names: dict[str, str] = {}
+    for net, level in now.items():
+        if old.get(net, level) == level or not re.fullmatch(rf"{re.escape(_rail_name(old[net]))}(_\d+)?", net, re.I):
+            continue
+        base = _rail_name(level)
+        names[net] = next(n for i in count(1) if (n := base if i == 1 else f"{base}_{i}").lower() not in taken)
+        taken.add(names[net].lower())
+    return names
+
+
+def _levels(parts: Sequence[Wanted]) -> dict[str, float]:
+    """Every net that a DC source holds at a voltage against ground."""
+    found = {}
+    for part in parts:
+        if part.kind == "dc voltage" and GROUND in part.nets.values():
+            level = float(part.values.get("voltage", DEFAULTS["dc voltage"]["voltage"]))
+            found |= {net: level if pin == "1" else -level for pin, net in part.nets.items() if net != GROUND}
+    return found
+
+
 def _name_supplies(parts: Sequence[Wanted]) -> tuple[list[Wanted], list[str]]:
     """`+5V` at a supply symbol says more than a net number.
 
@@ -625,7 +653,7 @@ def _name_supplies(parts: Sequence[Wanted]) -> tuple[list[Wanted], list[str]]:
     for net, level in rails.items():
         if net == GROUND or not (net.isdigit() or net.lower() in {part.name.lower() for part in parts}):
             continue
-        base = f"{'+' if level > 0 else '-'}{short(abs(level))}V" if level else "0V"
+        base = _rail_name(level)
         names[net] = next(n for i in count(1) if (n := base if i == 1 else f"{base}_{i}").lower() not in taken)
         taken.add(names[net].lower())
     notes = [f"Net {net} is labelled {new}, because a part has the same name." for net, new in names.items() if not net.isdigit()]

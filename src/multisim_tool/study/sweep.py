@@ -7,15 +7,18 @@
 from __future__ import annotations
 
 import math
+import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 
-from ..netlist import Circuit, read_number, write_number
+from ..netlist import Circuit, write_number
 from ..simulate import Result
 
 TEMPERATURE = "temperature"
 MOST_STEPS = 60
 _LEVEL = {"V", "I"}
+_NUMBER = r"[-+.\d][^\s()=]*"
+_DC_LEVEL = re.compile(rf"(?:dc\s*=?\s*)?{_NUMBER}(?P<ac>\s+ac(?:\s+{_NUMBER}){{0,2}})?", re.I)  # An AC size may stand beside it.
 
 
 def steps(start: float, stop: float, count: int, even_ratio: bool = False) -> list[float]:
@@ -36,9 +39,9 @@ def with_value(circuit: Circuit, name: str, value: float) -> Circuit:
     except KeyError:
         raise KeyError(f"There is no part '{name}'. Parts: {', '.join(circuit.on_sheet(p.name) for p in circuit.parts)}.") from None
     if part.kind in _LEVEL:
-        if not _is_plain_dc(part.value):
-            raise ValueError(f"{part.name} is not a plain DC source, so its level cannot be swept.")
-        text = f"dc {value!r}"
+        if not (found := _DC_LEVEL.fullmatch(part.value.strip())):
+            raise ValueError(f"{part.name} is not a DC source, so its level cannot be swept.")
+        text = f"dc {value!r}{found['ac'] or ''}"
     elif part.kind in "RCL":
         if value <= 0:
             raise ValueError(f"The value of {part.name} must stay above zero.")
@@ -46,18 +49,6 @@ def with_value(circuit: Circuit, name: str, value: float) -> Circuit:
     else:
         raise ValueError(f"{part.name} has no single value to sweep. Choose a resistor, capacitor, inductor or DC source, or 'temperature'.")
     return replace(circuit, parts=tuple(replace(p, value=text) if p is part else p for p in circuit.parts))
-
-
-def _is_plain_dc(text: str) -> bool:
-    words = text.lower().split()
-    if "ac" in words and words[words.index("ac") + 1:]:
-        if any(word not in {"0", "0.0"} for word in words[words.index("ac") + 1:]):
-            return False
-        words = words[: words.index("ac")]
-    try:
-        return len([read_number(word) for word in words if word != "dc"]) == 1
-    except ValueError:
-        return False
 
 
 def table(name: str, values: Sequence[float], measure: Callable[[float], Mapping[str, float | None]]) -> Result:

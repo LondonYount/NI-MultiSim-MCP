@@ -12,11 +12,15 @@ from dataclasses import replace
 
 from ..grapher.page import Curve, Page
 from ..netlist import Circuit, write_number
-from ..simulate import AcSweep, DcSweep, Result, Transient, gain, prepared
+from ..simulate import AcSweep, DcSweep, Result, Transient, gain, prepared, with_line
 from ..simulate.analyses import Analysis
 from .roles import Roles
 from .sweep import TEMPERATURE
 
+WITH_TEMPERATURE = frozenset("DQJM")
+NO_OWN_TEMPERATURE = frozenset("XABZSW")  # Subcircuits, formulas and other models.
+WITH_COEFFICIENT = re.compile(r"\btc[12]?\s*=")
+OTHER_OPTIONS = re.compile(r"^\.options?\b(?!\s+rshunt\s*=\s*\S+\s*$)", re.M)
 ON_THE_GRAPHER = (AcSweep, DcSweep, Transient)
 PLOTS = {AcSweep: "ac", DcSweep: "dc", Transient: "tran"}  # The simulator numbers its results: ac1, ac2, ...
 
@@ -34,11 +38,15 @@ def graph_page(
     netlist, safe = prepared(circuit, temperature is None and vary != TEMPERATURE)
     shown = [_net(name, result) for name in nets] or _ends(analysis, result, roles)
     source = _source(analysis, result, roles)
-    if vary == TEMPERATURE:  # The simulator keeps to a temperature written in the netlist, so it is only set here.
-        temperature = values[0]
-    commands = [*([f"set temp={temperature!r}"] if temperature is not None else []), *analysis.commands]
-    for value in values[1:]:
-        commands += [_change(circuit, vary, value), *analysis.commands]
+    commands: list[str] = []
+    if values:
+        _check_sweep(circuit, vary)
+        for number, value in enumerate(values):
+            commands += [*(_changes(circuit, vary, value) if number or vary == TEMPERATURE else ()), *analysis.commands]
+    else:  # Only `run` obeys a temperature and the options of the netlist, and it works once.
+        if temperature is not None:
+            netlist = with_line(netlist, f".options temp={temperature!r}")
+        netlist, commands = with_line(netlist, f".{analysis.commands[-1]}"), ["run"]
     curves = []
     for number in range(1, max(len(values), 1) + 1):
         plot = f"{PLOTS[type(analysis)]}{number}."
@@ -108,8 +116,18 @@ def _places(analysis: Analysis, result: Result, shown: Sequence[str], source: st
     return ()
 
 
-def _change(circuit: Circuit, vary: str, value: float) -> str:
+def _check_sweep(circuit: Circuit, vary: str) -> None:
+    """Several runs on one page are typed commands, and those ignore options and the temperature of the circuit."""
+    text = circuit.text.lower()
+    if OTHER_OPTIONS.search(text):
+        raise ValueError("The netlist sets simulator options, which the Grapher ignores in a sweep. Save it as .svg or .xlsx, or take the options out.")
+    if vary == TEMPERATURE and (NO_OWN_TEMPERATURE & {part.kind for part in circuit.parts} or WITH_COEFFICIENT.search(text)):
+        raise ValueError("The Grapher can only change the temperature of diodes and transistors, and other parts of this circuit may depend on it too. "
+                         "Save it as .svg or .xlsx.")
+
+
+def _changes(circuit: Circuit, vary: str, value: float) -> list[str]:
     if vary == TEMPERATURE:
-        return f"set temp={value!r}"
+        return [f"alter {part.name.lower()} temp = {value!r}" for part in circuit.parts if part.kind in WITH_TEMPERATURE]
     part = next(part for part in circuit.parts if part.name.lower() == vary.lower())
-    return f"alter {part.name.lower()}{' dc' if part.kind in 'VI' else ''} = {value!r}"
+    return [f"alter {part.name.lower()}{' dc' if part.kind in 'VI' else ''} = {value!r}"]

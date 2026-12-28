@@ -21,7 +21,10 @@ def read_number(text: str) -> float:
     match = _NUMBER.fullmatch(clean)
     if match is None:
         raise ValueError(f"'{text}' is not a number.")
-    return float(match[1]) * SCALES.get((match[2] or "").lower(), 1.0)
+    value = float(match[1]) * SCALES.get((match[2] or "").lower(), 1.0)
+    if not math.isfinite(value):
+        raise ValueError(f"'{text}' is too large.")
+    return value
 
 
 def write_number(value: float, digits: int = 6) -> str:

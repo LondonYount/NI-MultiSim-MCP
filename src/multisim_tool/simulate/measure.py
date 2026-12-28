@@ -11,6 +11,7 @@ import math
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+STILL_RISES = 1.01  # In one octave.
 HALF_POWER = 1 / math.sqrt(2)
 FAR_ABOVE = 1e6  # Hertz.
 WORTH_IT = 0.2  # A smaller gain at low frequencies is only what leaks through.
@@ -26,6 +27,7 @@ class Gain:
     low_edge: float | None  # -3 dB. None: not reached inside the sweep.
     high_edge: float | None
     far_peak: float | None = None  # Where the gain rises once more, far above the band of the circuit.
+    goes_on: str = ""  # "below" or "above": the gain still rises where the sweep ends, so its band is not known.
 
 
 @dataclass(frozen=True)
@@ -63,15 +65,27 @@ def gain(
         far_peak, sizes = frequency[top], sizes[:end + 1]
         top = max(range(len(sizes)), key=sizes.__getitem__)
     edge = sizes[top] * HALF_POWER
+    goes_on = _goes_on(frequency, sizes, top)
     return Gain(
         peak=sizes[top],
         peak_db=decibels(sizes[top]),
         peak_frequency=frequency[top],
         phase=math.degrees(cmath.phase(ratios[top])),
-        low_edge=_edge(frequency, sizes, edge, range(top, 0, -1), -1),
-        high_edge=_edge(frequency, sizes, edge, range(top, len(sizes) - 1), 1),
+        low_edge=None if goes_on else _edge(frequency, sizes, edge, range(top, 0, -1), -1),
+        high_edge=None if goes_on else _edge(frequency, sizes, edge, range(top, len(sizes) - 1), 1),
         far_peak=far_peak,
+        goes_on=goes_on,
     )
+
+
+def _goes_on(frequency: Sequence[float], sizes: Sequence[float], top: int) -> str:
+    """A highest point at the end of the sweep says little, unless the gain is flat over the last octave."""
+    if top not in (0, len(sizes) - 1) or frequency[-1] < 2 * frequency[0]:
+        return ""
+    beside = min(range(len(sizes)), key=lambda i: abs(math.log(frequency[i] / frequency[top]) + (-1 if top == 0 else 1) * math.log(2)))
+    if sizes[top] <= STILL_RISES * sizes[beside]:
+        return ""
+    return "below" if top == 0 else "above"
 
 
 def _end_of_band(frequency: Sequence[float], sizes: Sequence[float], top: int) -> int | None:

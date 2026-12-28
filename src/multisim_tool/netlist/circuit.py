@@ -271,6 +271,13 @@ def _check_value(part: Part, circuit: Circuit) -> None:
             raise NetlistError(f"{part.name} has the value '{first}', which is not a number.") from None
 
 
+def _is_zero(text: str) -> bool:
+    try:
+        return read_number(text) == 0
+    except ValueError:
+        return False
+
+
 def _warnings(circuit: Circuit) -> Iterator[str]:
     yield from circuit.sheet_notes
     yield from circuit.replaced
@@ -284,6 +291,11 @@ def _warnings(circuit: Circuit) -> Iterator[str]:
     for part in circuit.parts:
         if part.kind == "R" and re.fullmatch(r"[\d.]+M(ohm|Ω)?", part.value):
             yield f"{part.name} = {part.value} means milliohm in a netlist. Write Meg for megaohm."
+    for part in circuit.parts:
+        start = part.parameters.get("ic", part.parameters.get("IC", ""))
+        if part.kind in "CL" and start and not _is_zero(start):
+            instead = f" Add a line `.ic v({part.nodes[0]})={start}` to start from there." if part.kind == "C" and part.nodes[1] == "0" else ""
+            yield f"The start value of {part.name} (ic={start}) is not used: a transient starts from the DC operating point.{instead}"
     for model in circuit.models:
         if model.kind in ("NMOS", "PMOS"):
             missing = [key for key in ("VTO", "KP") if not re.search(rf"\b{key}\s*=", model.text, re.I)]

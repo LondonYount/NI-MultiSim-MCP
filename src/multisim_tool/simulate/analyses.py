@@ -80,7 +80,7 @@ class Noise:
     @property
     def commands(self) -> list[str]:
         sweep = _decades(self.start, self.stop, self.points)
-        return ["op", f"noise v({_net(self.output)}) {self.source} {sweep} 1"]
+        return [f"noise v({_net(self.output)}) {self.source} {sweep} 1"]
 
 
 @dataclass(frozen=True)
@@ -93,7 +93,7 @@ class TransferFunction:
 
     @property
     def commands(self) -> list[str]:
-        return ["op", f"tf v({_net(self.output)}) {self.source}"]
+        return [f"tf v({_net(self.output)}) {self.source}"]
 
 
 @dataclass(frozen=True)
