@@ -11,6 +11,7 @@ from collections.abc import Sequence
 from dataclasses import replace
 
 from ..grapher.page import Curve, Page
+from ..grapher.run import Run, limit_between
 from ..netlist import Circuit, write_number
 from ..simulate import AcSweep, DcSweep, Result, Transient, gain, prepared, with_line
 from ..simulate.analyses import Analysis
@@ -27,11 +28,12 @@ PLOTS = {AcSweep: "ac", DcSweep: "dc", Transient: "tran"}  # The simulator numbe
 
 def graph_page(
     circuit: Circuit, analysis: Analysis, result: Result, roles: Roles, nets: Sequence[str] = (), title: str = "",
-    cursors: Sequence[float] | None = None, temperature: float | None = None, vary: str = "", values: Sequence[float] = (),
+    cursors: Sequence[float] | None = None, temperature: float | None = None, vary: str = "", values: Sequence[float] = (), own: Result | None = None,
 ) -> Page:
     """`result` is the same simulation as our own code read it. It tells which nets exist and where the cursors go.
 
     With `vary`, the simulator changes the part between the runs. The circuit has the first of the `values`, but no temperature.
+    `own` has our own curves of all values, and the page is only printed when every run agrees with them.
     """
     if not isinstance(analysis, ON_THE_GRAPHER):
         raise ValueError("Multisim's Grapher shows curves: an AC sweep, a DC sweep or a transient. Save other results as .xlsx or .csv.")
@@ -56,7 +58,30 @@ def graph_page(
             made = [replace(curve, label=f"{net} {step}" if len(shown) > 1 else step) for curve, net in zip(made, shown)]
         curves += made
     places = tuple(cursors) if cursors is not None else () if values else _places(analysis, result, shown, source, roles)
-    return Page(title or circuit.title or "Circuit", netlist, tuple(commands), tuple(curves), _left(analysis, shown, source), cursors=places)
+    return Page(title or circuit.title or "Circuit", netlist, tuple(commands), tuple(curves), _left(analysis, shown, source), cursors=places,
+                runs=_runs(own, vary, values, safe) if own and values else ())
+
+
+def _runs(own: Result, vary: str, values: Sequence[float], safe: dict[str, str]) -> tuple[Run, ...]:
+    """The net that the sweep moves most tells the runs apart best."""
+    def traces(net: str) -> list[Sequence[complex]]:
+        return [own[f"V({net}) at {vary}={write_number(value, 4)}"] for value in values]
+
+    def moved(net: str) -> float:
+        all_ = traces(net)
+        size = max(max(map(abs, trace)) for trace in all_)
+        return max((max(abs(a - b) for a, b in zip(all_[0], other)) for other in all_[1:]), default=0.0) / size if size else 0.0
+
+    nets = dict.fromkeys(found[1] for name in own.traces if (found := re.match(r"V\(([^()]*)\) at ", name)))
+    net = max(nets, key=moved)
+    kept = traces(net)
+    others = [*kept[1:2], *kept[:-1]] if len(kept) > 1 else kept  # The first run is compared with the second, the others with the one before.
+    return tuple(Run(_vector(net, safe), tuple(own.points), tuple(trace), limit_between(trace, other)) for trace, other in zip(kept, others))
+
+
+def _vector(net: str, safe: dict[str, str]) -> str:
+    name = safe.get(net.lower(), net).lower()
+    return f"v({name})" if name.isdigit() else f"${name}"
 
 
 def _net(name: str, result: Result) -> str:
@@ -83,8 +108,7 @@ def _source(analysis: Analysis, result: Result, roles: Roles) -> str:
 
 def _curve(analysis: Analysis, plot: str, net: str, source: str, safe: dict[str, str]) -> Curve:
     def vector(name: str) -> str:
-        name = safe.get(name.lower(), name).lower()
-        return f"{plot}v({name})" if name.isdigit() else f"{plot}${name}"
+        return plot + _vector(name, safe)
 
     if not isinstance(analysis, AcSweep):
         return Curve(vector(net), f"V({net})")

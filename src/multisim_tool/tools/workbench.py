@@ -638,7 +638,7 @@ class Workbench:
             answer["values"] = {key: found for key, found in digest(result, result.traces, len(result.traces)).items()}
         if targets:
             def page() -> Page:
-                return graph_page(named if heat else at(points[0]), chosen, first, roles, nets, title, _places(cursors), None, name, points)
+                return graph_page(named if heat else at(points[0]), chosen, first, roles, nets, title, _places(cursors), None, name, points, result)
             answer["files"] = [str(print_page(page(), target) if _is_pdf(target) else save(result, target, (), overwrite)) for target in targets]
         return without_gaps(tidy_numbers({**answer, "warnings": [*loaded.warnings, *dict.fromkeys(helped), *silent_ac(result)]}))
 

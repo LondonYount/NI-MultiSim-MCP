@@ -14,14 +14,16 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from ..draw.request import GROUND, Wanted
-from ..netlist import read_number
+from ..netlist import not_a_peak, read_number, read_words
 from ..parts.kinds import REAL_PARTS
 from .sums import engineering, filled_in, standard, work_out
 
 VALUE_OF = {"resistor": ("resistance", "ohm", "E24"), "capacitor": ("capacitance", "F", "E12"),
             "inductor": ("inductance", "H", "E12")}
 _LETTER = {"R": "resistor", "C": "capacitor", "L": "inductor"}
-_UNITS = re.compile(r"(rad\/s|volts?|amps?|ohms?|hz|v/v|x|%|v|a|f|h|Ω|Ω)$", re.I)
+_UNITS = re.compile(r"\s*(rad/s|V/V|V/s|(?<![\d.])1/V|A/V(\^2|²)?|(s|ohm|Ω)\^2|volts?|amps?|ohms?|watts?|hz|x|%|v|a|w|s|(?-i:F)|h|Ω|Ω)$", re.I)
+_PEAK = re.compile(r"\s*(peak|pk|rms)$", re.I)
+PEAKS = {"swing", "amplitude"}  # Targets that are the size of a sine.
 
 
 class DesignError(ValueError):
@@ -82,7 +84,7 @@ class Draft:
             if default is not None:
                 self.assumed[name] = engineering(default, unit)
             return default
-        value = quantity(self.given[name], name)
+        value = (peak_of if name in PEAKS else quantity)(self.given[name], name)
         if not value > lowest:
             raise DesignError(f"{name} must be above {lowest:g}.")
         return value
@@ -195,7 +197,10 @@ def quantity(value: Any, what: str) -> float:
     """`4.7k`, `12 V`, `1 MHz`, `5%` (gives 5). A capital M is mega, a small one milli."""
     if isinstance(value, (int, float)) and not isinstance(value, bool):
         return float(value)
-    text = _UNITS.sub("", str(value).strip().replace(" ", "")).strip()
+    text = _PEAK.sub("", str(value).strip())
+    if (spoken := read_words(text)) is not None:
+        return spoken
+    text = _UNITS.sub("", text).replace(" ", "")
     if mega := re.fullmatch(r"([-+]?[\d.]+)M(eg)?", text):
         text, scale = mega[1], 1e6
     else:
@@ -204,6 +209,13 @@ def quantity(value: Any, what: str) -> float:
         return read_number(text) * scale
     except ValueError:
         raise DesignError(f"{what}: '{value}' is not a number.") from None
+
+
+def peak_of(value: Any, what: str) -> float:
+    """The size of a sine. RMS and peak to peak are refused."""
+    if wrong := not_a_peak(value):
+        raise DesignError(f"{what}: {wrong}")
+    return quantity(value, what)
 
 
 def gain_value(value: Any, what: str = "gain") -> float:

@@ -5,7 +5,7 @@
 """SPICE netlists."""
 
 from .circuit import Circuit, Model, NetlistError, Part, Subcircuit, check_commands, read_netlist
-from .numbers import read_number, write_number
+from .numbers import not_a_peak, read_number, read_words, write_number
 from .parameters import calculate, parameters
 from .repair import is_igbt, with_least_resistance
 

@@ -12,7 +12,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from ..draw.request import RequestError, Wanted
-from ..netlist import read_number
+from ..netlist import not_a_peak, read_number, read_words
 from ..parts.logic import gate_name
 from ..parts.values import MODEL_KINDS
 
@@ -37,6 +37,8 @@ def wanted(part: Mapping[str, Any]) -> Wanted:
     if not isinstance(nets, Mapping) or not nets:
         raise RequestError(f"{name or 'A part'} needs its nets, such as {{'1': 'in', '2': '0'}}.")
     given = part.get("values") or {}
+    if wrong := not_a_peak(given.get("amplitude", "")):
+        raise RequestError(f"{name or kind} amplitude: {wrong}")
     values = {key: value if key in NOT_NUMBERS else ENDLESS if is_endless(key, value) else number(value, f"{name or kind} {key}")
               for key, value in given.items()}
     if kind in CONTROLLED:
@@ -83,6 +85,8 @@ def number(value: Any, what: str) -> float:
     if isinstance(value, (int, float)) and not isinstance(value, bool):
         return float(value)
     text = str(value).strip()
+    if (spoken := read_words(text)) is not None:
+        return spoken
     if coded := _LETTER_AS_POINT.fullmatch(text):
         return float(f"{coded[1]}.{coded[3]}") * _CODED[coded[2]]
     if mega := re.fullmatch(r"([-+]?[\d.]+)\s*M(?!eg|il)[^\W\d]*Ω?", text):

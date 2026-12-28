@@ -12,7 +12,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any
 
-from ..design.draft import Check, DesignError, gain_value, quantity
+from ..design.draft import Check, DesignError, gain_value, peak_of, quantity
 from ..design.sums import engineering, next_to, standard
 from ..design.verify import judge
 from ..draw.request import Wanted, is_open
@@ -435,7 +435,7 @@ def with_settings(circuit: Circuit, settings: Mapping[str, Any]) -> Circuit:
             part = circuit.part(name)
         except KeyError as error:
             raise DesignError(f"{error.args[0]} Parts: {', '.join(p.name for p in circuit.parts)}.") from None
-        size = quantity(value, name)
+        size = (peak_of if part.kind == "V" and "sin" in part.value.lower() else quantity)(value, name)
         if part.kind in "RCL":
             if size <= 0:
                 raise DesignError(f"{name} must be above zero.")

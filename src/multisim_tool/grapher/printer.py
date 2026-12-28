@@ -9,6 +9,7 @@ from __future__ import annotations
 import re
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 import win32con
@@ -17,12 +18,16 @@ import win32print
 
 from ..connection import workspace
 from .page import Page
+from .run import Run, read_written
 from .window import (
     PAUSE, START_SECONDS, GrapherError, Window, child, children, click, control, press, text_of, tick, write)
 
 PDF_DRIVER = "microsoft print to pdf"
 PRINT_SECONDS, SIMULATION_SECONDS = 30.0, 60.0
 PRINT_TRIES = 3
+CHANGE_PAUSE = 0.5  # Without it about every second `alter` after a run was lost in a trial.
+RUN_TRIES = 6  # On a busy computer one `alter` of five was lost, whatever the pause.
+WRITE_SECONDS = 3.0
 SMALLEST_PDF = 1000  # Bytes.
 
 # Places on the Grapher's menu bar (x) and in its menus (y), and control numbers of its windows. Read from Multisim 14.3.
@@ -95,18 +100,72 @@ def _print(window: Window, page: Page, file: Path, printer: str) -> None:
 def _simulate(window: Window, page: Page, folder: Path) -> None:
     netlist = folder / "page.cir"
     netlist.write_text(page.netlist, "utf-8")
-    plot = "plot " + " ".join(curve.formula for curve in page.curves)
     lines = window.titled("XSPICE Command Line", visible=False)
     field = child(lines, lambda c: win32gui.GetDlgCtrlID(c) == COMMAND_LINE, "command line")
-    for command in (f'source "{netlist.as_posix()}"', *page.commands, plot):
+
+    def send(command: str) -> None:
         win32gui.SendMessage(field, win32con.WM_SETTEXT, 0, command)
         for message, bits in ((win32con.WM_KEYDOWN, 0x1C0001), (win32con.WM_KEYUP, -0x3FE3FFFF)):
             win32gui.PostMessage(field, message, win32con.VK_RETURN, bits)
         limit = time.monotonic() + SIMULATION_SECONDS
-        while text_of(field) == command:  # Multisim empties the field when the command is done.
+        while text_of(field) == command:  # Multisim empties the field when it has read the command.
             if time.monotonic() > limit:
                 raise GrapherError(f"The simulator did not finish '{command[:60]}'.")
             time.sleep(PAUSE)
+
+    send(f'source "{netlist.as_posix()}"')
+    if page.runs:
+        formulas = _sweep(send, page, folder)
+    else:
+        for command in page.commands:
+            send(command)
+        formulas = [curve.formula for curve in page.curves]
+    send("plot " + " ".join(formulas))
+
+
+def _sweep(send: Callable[[str], None], page: Page, folder: Path) -> list[str]:
+    """Make every run until it is the right one. Gives the curves of the right runs, because the simulator counts all runs."""
+    right: list[int] = []
+    changes: list[str] = []
+    runs, before, made, kind = iter(page.runs), "", 0, ""
+    for command in page.commands:
+        if command.startswith("alter "):
+            changes.append(command)
+            continue
+        run, kind = next(runs), command.split()[0]
+        for _ in range(RUN_TRIES):
+            for change in changes:
+                time.sleep(CHANGE_PAUSE)
+                send(change)
+                time.sleep(CHANGE_PAUSE)
+            send(command)
+            made += 1
+            before, is_right = _checked(send, run, folder, before)
+            if is_right:
+                break
+        else:
+            raise GrapherError("The simulator lost a change between two runs of the sweep, so the page would have shown a wrong curve.")
+        right.append(made)
+        changes = []
+    return [re.sub(rf"(?<![\w$.]){kind}(\d+)\.", lambda found: f"{kind}{right[int(found[1]) - 1]}.", curve.formula) for curve in page.curves]
+
+
+def _checked(send: Callable[[str], None], run: Run, folder: Path, before: str) -> tuple[str, bool]:
+    """Wait for a run and compare it with our own. Gives its time stamp and if it is right. The stamp, because the simulator may still show the run before.
+
+    Now and then the simulator loses an `alter` without a word, and the page would show the same curve twice.
+    """
+    limit = time.monotonic() + SIMULATION_SECONDS
+    while time.monotonic() < limit:
+        file = folder / f"run{time.time_ns()}.txt"
+        send(f'write "{file.as_posix()}" {run.vector}')
+        until = time.monotonic() + WRITE_SECONDS
+        while (written := read_written(file)) is None and time.monotonic() < until:
+            time.sleep(PAUSE)
+        if written is None or written.stamp == before:
+            continue
+        return written.stamp, run.agrees(written.points, written.values)
+    raise GrapherError("The simulator did not finish a run of the sweep.")
 
 
 def _describe(window: Window, menus: int, page: Page) -> None:
@@ -166,7 +225,10 @@ def _to_file(window: Window, menus: int, file: Path, printer: str) -> None:
                 fresh.write_bytes(without_author(fresh.read_bytes()))
                 fresh.replace(file)
                 return
-            _close_complaint(window)
+            try:
+                _close_complaint(window)
+            except GrapherError as error:
+                raise GrapherError(f"Multisim could not print the page: {complaint}") from error
             if not left:
                 raise GrapherError(f"Multisim could not print the page: {complaint}")
         finally:
@@ -202,7 +264,7 @@ def _message_box(window: Window) -> int:
 def _complaint(window: Window) -> str:
     try:
         box = _message_box(window)
-        texts = [text_of(part) for part in children(box) if win32gui.GetClassName(part) == "Static"] if box else []
+        texts = [text_of(part) for part in children(box) if win32gui.GetClassName(part) in ("Static", "Edit")] if box else []
         return " ".join(filter(None, texts)) or ("a message without text" if box else "")
     except win32gui.error:
         return ""  # Closed in the meantime.

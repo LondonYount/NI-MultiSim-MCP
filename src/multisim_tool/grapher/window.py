@@ -11,6 +11,7 @@ by messages: mouse, keyboard and screen stay with the user.
 from __future__ import annotations
 
 import ctypes
+import os
 import time
 import uuid
 import winreg
@@ -21,6 +22,8 @@ import win32con
 import win32gui
 import win32job
 import win32process
+import win32profile
+import win32security
 import win32service
 
 START_SECONDS, WAIT_SECONDS, PAUSE = 60.0, 10.0, 0.1
@@ -56,7 +59,7 @@ class Window:
         start.lpDesktop = name
         file = str(program())
         self._process, thread, self._id, _ = win32process.CreateProcess(
-            file, f'"{file}"', None, None, False, win32con.CREATE_SUSPENDED, None, None, start)
+            file, f'"{file}"', None, None, False, win32con.CREATE_SUSPENDED, _environment(), None, start)
         win32job.AssignProcessToJobObject(self._job, self._process)
         win32process.ResumeThread(thread)
 
@@ -120,6 +123,16 @@ class Window:
             known.add(popup)
             time.sleep(MENU_OPENS)
             click((children(popup) or [popup])[0], 60, y)
+
+
+def _environment() -> dict[str, str]:
+    """Our own variables, and the usual ones of Windows that are missing. Some MCP clients pass on only a few.
+
+    Without `CommonProgramFiles` Multisim cannot print: "Unable to initialize DAO/Jet db engine."
+    """
+    token = win32security.OpenProcessToken(win32process.GetCurrentProcess(), win32security.TOKEN_QUERY)
+    usual = win32profile.CreateEnvironmentBlock(token, False)
+    return {name.upper(): value for name, value in usual.items()} | dict(os.environ)
 
 
 def _closes_with_us() -> int:

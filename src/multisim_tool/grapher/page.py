@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from .run import Run
+
 MOST_CURVES = 12
 
 
@@ -26,6 +28,7 @@ class Page:
     left: str  # Text at the left axis.
     bottom: str = ""  # Empty: what the Grapher writes itself.
     cursors: tuple[float, ...] = ()  # At most two places on the bottom axis.
+    runs: tuple[Run, ...] = ()  # What each run of a sweep must give, in the order of the commands.
 
     def __post_init__(self) -> None:
         if not self.curves:
