@@ -48,7 +48,7 @@ from ..study.graph_page import ON_THE_GRAPHER, graph_page
 from ..study.measure import currents
 from ..study.report import write_excel
 from ..study.sweep import TEMPERATURE, curves, steps, table, with_value
-from ..study import Study, differences, find_roles, left_behind, measure, renamed, small_print
+from ..study import NoStateToCompare, Study, compares_ac, differences, find_roles, left_behind, measure, renamed, small_print
 from ..study.roles import source_frequencies
 from ..study.swing import clean_swing
 from ..draw.wishes import TURNED
@@ -468,6 +468,7 @@ class Workbench:
                before: Made | None = None, connectors: Sequence[str] = ()) -> dict[str, Any]:
         """Draw, and only keep the file if it is the same circuit as the original."""
         notes = [IGBT_NOTE] if any(part.kind == "igbt" for part in parts) else []
+        measured = [] if original is None else ["dc", "ac"] if compares_ac(original) else ["dc"]
         request = {"parts": parts, "original": original, "title": title, "comment": comment, "buses": buses,
                    "one_rail_per_voltage": one_rail_per_voltage, "probes": probes, "connectors": connectors}
         with workspace() as folder:
@@ -488,12 +489,17 @@ class Workbench:
             if original is not None:
                 listed = {name.lower(): inside for inside, name in original.sheet_names.items()}
                 renamed = {(key := listed.get(old.lower(), old.lower())): key.removesuffix(old.lower()) + new.lower() for old, new in drawing.renamed.items()}
-                wrong = differences(self._multisim, original, made, renamed=renamed, wiring=drawing.joined.of_circuit(original))
+                agree = "DC and AC agree" if "ac" in measured else "The DC values agree"
+                try:
+                    wrong = differences(self._multisim, original, made, renamed=renamed, wiring=drawing.joined.of_circuit(original))
+                except NoStateToCompare:
+                    wrong, measured, agree = [], [], "Wiring and values agree"
+                    notes.append("Multisim finds no DC voltages for the original either, so only wiring and values were compared, not voltages.")
                 if wrong:
                     raise SimulationError("The drawing does not behave like the original, so it was not saved. " + " ".join(wrong[:5]))
-                if lost := left_behind(original, made, renamed):
+                if agree and (lost := left_behind(original, made, renamed)):
                     more = f" And {len(lost) - MOST_LOST} more." if len(lost) > MOST_LOST else ""
-                    notes.append(f"DC and AC agree, but this differs from the original and can matter in other analyses: {' '.join(lost[:MOST_LOST])}{more}")
+                    notes.append(f"{agree}, but this differs from the original and can matter in other analyses: {' '.join(lost[:MOST_LOST])}{more}")
             self._picture(draft, photo)
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(draft, target)
@@ -503,7 +509,7 @@ class Workbench:
                 shutil.copyfile(photo, picture)
             else:
                 notes.append(f"{picture.name} already exists and was kept.")
-        checked = ["connections", "values"] + (["dc", "ac"] if original is not None else [])
+        checked = ["connections", "values", *measured]
         return {"file": str(target), "picture": str(picture), "parts": len(drawing.parts), "checked": checked,
                 "layout": layout_of(drawing), "notes": [*notes, *drawing.notes]}
 

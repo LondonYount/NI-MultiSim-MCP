@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable, Mapping
 from types import MappingProxyType
 
@@ -17,6 +18,18 @@ from .complete import lost_texts
 Pin = tuple[str, int]
 DC_LIMIT, AC_LIMIT = 2e-3, 1e-2
 SMALLEST = 1e-3  # Volt. Smaller differences do not count.
+_AC_SIZE = re.compile(r"(?:^|\s)ac(?:\s+([-+]?[\d.]\S*))?(?=\s|$)", re.I)  # `ac` without a number means a size of 1.
+_ZERO = re.compile(r"[-+]?0*\.?0*(e[-+]?\d+)?[a-z]*", re.I)
+
+
+class NoStateToCompare(SimulationError):
+    """The first circuit has logic and no DC solution, such as a latch that only holds. Only its wiring and values are the same."""
+
+
+def compares_ac(circuit: Circuit) -> bool:
+    """Whether a source has an AC size. Without one every AC result is 0, and that proves nothing."""
+    sizes = [found[1] for part in circuit.parts if part.kind in "VI" and (found := _AC_SIZE.search(part.value))]
+    return any(size is None or not _ZERO.fullmatch(size) for size in sizes)
 
 
 def differences(multisim: Multisim, first: Circuit, second: Circuit, with_ac: bool = True,
@@ -32,13 +45,14 @@ def differences(multisim: Multisim, first: Circuit, second: Circuit, with_ac: bo
     others = _pins(second)
     pins = {pin: net for pin, net in _pins(first, renamed).items() if pin in others}
     try:
-        one, two = (simulate(multisim, circuit, OperatingPoint()) for circuit in (first, second))
-    except SimulationError:
+        one = simulate(multisim, first, OperatingPoint())
+    except SimulationError as error:
         if any(block.name.lower().startswith("logic_") for block in first.subcircuits):
-            return []  # A latch that only holds has no state at the start. Wiring and values are the same.
+            raise NoStateToCompare(str(error)) from error
         raise
+    two = simulate(multisim, second, OperatingPoint())
     found += _voltages("DC", pins, others, one, two, DC_LIMIT)
-    if with_ac and any(part.kind == "V" and " ac " in f" {part.value.lower()} " for part in first.parts):
+    if with_ac and compares_ac(first):
         sweep = AcSweep(10, 1e7, 1)
         one, two = (simulate(multisim, circuit, sweep) for circuit in (first, second))
         found += _voltages("AC", pins, others, one, two, AC_LIMIT)

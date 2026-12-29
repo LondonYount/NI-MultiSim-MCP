@@ -123,12 +123,23 @@ def _single_resistors(
             found.append(part)
             continue
         net_at = dict(zip(pins[block], part.nodes))
+        wired, loose = [], []
         for single, (first, second, ohms) in zip(singles.values(), rows):
-            if not all("_open_" in net_at[pin].lower() for pin in (first, second)):
-                found.append(Part(f"R{single}", (net_at[first], net_at[second]), ohms, {}))
+            if all("_open_" in net_at[pin].lower() for pin in (first, second)):
+                loose.append(single)  # The simulator cannot work with a resistor that floats.
+                continue
+            wired.append(single)
+            found.append(Part(f"R{single}", (net_at[first], net_at[second]), ohms, {}))
         new |= singles
-        notes.append(f"The resistor pack {name} is read as single resistors, {name}A to {[*singles.values()][-1]}.")
+        notes.append(_about_pack(name, wired, loose))
     return found, notes, new
+
+
+def _about_pack(name: str, wired: Sequence[str], loose: Sequence[str]) -> str:
+    if not wired:
+        return f"The resistor pack {name} is left out, because nothing is wired to it."
+    left_out = f" Left out, because nothing is wired to them: {', '.join(loose)}." if loose else ""
+    return f"The resistor pack {name} is read as single resistors, {', '.join(wired)}.{left_out}"
 
 
 def _pack(text: str, pins: Sequence[str]) -> list[tuple[str, str, str]]:
